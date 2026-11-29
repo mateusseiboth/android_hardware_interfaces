@@ -218,6 +218,14 @@ int NetBluetoothMgmt::openRfkill() {
             break;
         }
 
+        // A read that returns less than an event would come back the same forever: on a Realtek
+        // RTL8852BU this loop logged "index:0 type:0 op:0" tens of thousands of times a second,
+        // at full CPU, and Bluetooth never came up.
+        if (res < static_cast<ssize_t>(sizeof(event))) {
+            ALOGE("short rfkill event (%zd bytes), giving up", res);
+            break;
+        }
+
         ALOGI("index:%d type:%d op:%d", event.idx, event.type, event.op);
 
         if (event.op == RFKILL_OP_ADD && event.type == RFKILL_TYPE_BLUETOOTH) {
