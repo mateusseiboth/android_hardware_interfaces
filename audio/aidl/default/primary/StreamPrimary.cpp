@@ -177,10 +177,19 @@ bool StreamPrimary::isStubStream() {
 // static
 StreamPrimary::AlsaDeviceId StreamPrimary::getCardAndDeviceId(
         const std::vector<AudioDevice>& devices) {
-    if (devices.empty() || devices[0].address.getTag() != AudioDeviceAddress::id) {
+    if (devices.empty()) {
         return kDefaultCardAndDeviceId;
     }
-    std::string deviceAddress = devices[0].address.get<AudioDeviceAddress::id>();
+    std::string deviceAddress;
+    if (devices[0].address.getTag() == AudioDeviceAddress::id) {
+        deviceAddress = devices[0].address.get<AudioDeviceAddress::id>();
+    }
+    if (deviceAddress.rfind("CARD_") == std::string::npos &&
+        devices[0].type.type == AudioDeviceType::IN_MICROPHONE) {
+        // The built-in microphone of a PC is not on the first capture PCM (the headset's): the
+        // device's init script names its PCM, as "CARD_<n>_DEV_<m>".
+        deviceAddress = ::android::base::GetProperty("vendor.audio.mic.alsa", "");
+    }
     AlsaDeviceId cardAndDeviceId;
     if (const size_t suffixPos = deviceAddress.rfind("CARD_");
         suffixPos == std::string::npos ||
