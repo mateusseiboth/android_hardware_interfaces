@@ -16,6 +16,9 @@
 
 #define LOG_TAG "AHAL_StreamAlsaMonoPipe"
 #include <Log.h>
+#include <unistd.h>
+
+#include <chrono>
 
 #include <media/AidlConversionCppNdk.h>
 
@@ -114,8 +117,26 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
     if (mIsInput) {
         const size_t i = 0;  // For the input case, only support a single device.
         LOG(VERBOSE) << __func__ << ": reading from sink " << i;
-        ssize_t framesRead = mSources[i]->read(buffer, frameCount);
-        LOG_IF(FATAL, framesRead < 0) << "Error reading from the pipe: " << framesRead;
+        // The I/O thread hands the device's data over a whole buffer at a time: wait for it, for
+        // up to two buffers, rather than filling the gap with silence at once (a dropout every
+        // few hundred milliseconds in every recording).
+        const auto deadline =
+                std::chrono::steady_clock::now() +
+                std::chrono::microseconds(2 * static_cast<int64_t>(mBufferSizeFrames) * 1000000 /
+                                          mSampleRate);
+        ssize_t framesRead = 0;
+        while (true) {
+            ssize_t framesOrError =
+                    mSources[i]->read(static_cast<char*>(buffer) + framesRead * mFrameSizeBytes,
+                                      frameCount - framesRead);
+            LOG_IF(FATAL, framesOrError < 0) << "Error reading from the pipe: " << framesOrError;
+            framesRead += framesOrError;
+            if (framesRead >= static_cast<ssize_t>(frameCount) || !mIoThreadIsRunning ||
+                std::chrono::steady_clock::now() >= deadline) {
+                break;
+            }
+            usleep(1000);
+        }
         if (ssize_t framesMissing = static_cast<ssize_t>(frameCount) - framesRead;
             framesMissing > 0) {
             LOG(WARNING) << __func__ << ": incomplete data received, inserting " << framesMissing
