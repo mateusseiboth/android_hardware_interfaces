@@ -793,6 +793,10 @@ status_t ExternalCameraDevice::calculateMinFps(
         // Empirical: webcams often have close to 2x fps error and cannot support fixed fps range
         fpsRanges.push_back(framerate / 2);
         fpsRanges.push_back(framerate);
+        // The fixed range too: video recording (CameraX, Aperture) only picks a frame rate from the
+        // fixed ranges, and found none on a webcam. The session only uses a request's maximum.
+        fpsRanges.push_back(framerate);
+        fpsRanges.push_back(framerate);
     }
     minFps /= 2;
     int64_t maxFrameDuration = 1000000000LL / minFps;
