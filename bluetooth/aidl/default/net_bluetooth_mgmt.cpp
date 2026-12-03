@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <log/log.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -36,6 +37,9 @@
 #define HCI_CHANNEL_USER 1
 #define HCI_CHANNEL_CONTROL 3
 #define HCI_DEV_NONE 0xffff
+
+// Definitions imported from <linux/net/bluetooth/hci.h>
+#define HCIDEVDOWN _IOW('H', 202, int)
 
 struct sockaddr_hci {
     sa_family_t hci_family;
@@ -293,8 +297,19 @@ int NetBluetoothMgmt::openHci(int hci_interface) {
             .hci_channel = HCI_CHANNEL_USER,
     };
 
-    // Bind the socket to the selected interface.
-    if (bind(fd, (struct sockaddr*)&hci_addr, sizeof(hci_addr)) < 0) {
+    // Bind the socket to the selected interface. After a warm reboot an Intel controller keeps its
+    // firmware running, btusb's setup can fail with a hardware error and leave the interface up, and
+    // the user channel refuses an interface that is up (EBUSY) until something closes it: Bluetooth
+    // never turned on until a reboot. Close it, as the kernel should have, and try once more.
+    int bound = bind(fd, (struct sockaddr*)&hci_addr, sizeof(hci_addr));
+    if (bound < 0 && errno == EBUSY) {
+        ALOGW("hci interface %d is up, closing it before taking the user channel", hci);
+        if (ioctl(fd, HCIDEVDOWN, hci) < 0) {
+            ALOGE("unable to close hci interface %d: %s", hci, strerror(errno));
+        }
+        bound = bind(fd, (struct sockaddr*)&hci_addr, sizeof(hci_addr));
+    }
+    if (bound < 0) {
         ALOGE("unable to bind bluetooth user channel: %s", strerror(errno));
         ::close(fd);
         return -1;

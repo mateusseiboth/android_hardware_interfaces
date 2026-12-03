@@ -169,6 +169,8 @@ void BluetoothHci::initialize(const std::shared_ptr<hal::IBluetoothHciCallbacks>
         if (mFd < 0) {
             mState = HalState::READY;
             cb->initializationComplete(Status::UNABLE_TO_OPEN_INTERFACE);
+            // Going on with no descriptor aborted the HAL too (FD_SET on -1) right after the stack.
+            return;
         }
     }
 
