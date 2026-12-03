@@ -45,6 +45,9 @@ class StreamAlsaMonoPipe : public StreamAlsaBase {
 
   private:
     ::android::NBAIO_Format getPipeFormat() const;
+    // How many HAL buffers a recording pipe holds.
+    static constexpr size_t kInputPipeBuffers = 4;
+
     ::android::sp<::android::MonoPipe> makeSink(bool writeCanBlock);
     ::android::sp<::android::MonoPipeReader> makeSource(::android::MonoPipe* pipe);
     void inputIoThread(size_t idx);

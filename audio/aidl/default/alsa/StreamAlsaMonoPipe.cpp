@@ -45,7 +45,10 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
 
 ::android::sp<::android::MonoPipe> StreamAlsaMonoPipe::makeSink(bool writeCanBlock) {
     const ::android::NBAIO_Format format = getPipeFormat();
-    auto sink = ::android::sp<::android::MonoPipe>::make(mBufferSizeFrames, format, writeCanBlock);
+    // A recording pipe holds several buffers: when the reader is late, the capture thread writing
+    // into a full pipe sleeps, nobody reads the sound card meanwhile and it overruns (#72).
+    const size_t pipeFrames = mIsInput ? kInputPipeBuffers * mBufferSizeFrames : mBufferSizeFrames;
+    auto sink = ::android::sp<::android::MonoPipe>::make(pipeFrames, format, writeCanBlock);
     const ::android::NBAIO_Format offers[1] = {format};
     size_t numCounterOffers = 0;
     ssize_t index = sink->negotiate(offers, 1, nullptr, numCounterOffers);
@@ -175,17 +178,25 @@ void StreamAlsaMonoPipe::inputIoThread(size_t idx) {
     const std::string threadName = (std::string("in_") + std::to_string(idx)).substr(0, 15);
     pthread_setname_np(pthread_self(), threadName.c_str());
 #endif
-    const size_t bufferSize = mBufferSizeFrames * mFrameSizeBytes;
+    // Read one ALSA period at a time, not the whole buffer: a read of the whole buffer only returns
+    // once the sound card has filled it, and any delay after that overran it (a stutter in every
+    // recording on an HDA laptop, #72).
+    const size_t periodFrames = proxy_get_period_size(mAlsaDeviceProxies[idx].get());
+    const size_t readFrames = periodFrames > 0 && periodFrames < mBufferSizeFrames
+                                      ? periodFrames
+                                      : mBufferSizeFrames;
+    const size_t bufferSize = readFrames * mFrameSizeBytes;
     std::vector<char> buffer(bufferSize);
     while (mIoThreadIsRunning) {
         if (int ret = proxy_read_with_retries(mAlsaDeviceProxies[idx].get(), &buffer[0], bufferSize,
                                               mReadWriteRetries);
             ret == 0) {
             size_t bufferFramesWritten = 0;
-            while (bufferFramesWritten < mBufferSizeFrames) {
+            while (bufferFramesWritten < readFrames) {
                 if (!mIoThreadIsRunning) return;
                 ssize_t framesWrittenOrError =
-                        mSinks[idx]->write(&buffer[0], mBufferSizeFrames - bufferFramesWritten);
+                        mSinks[idx]->write(&buffer[bufferFramesWritten * mFrameSizeBytes],
+                                           readFrames - bufferFramesWritten);
                 if (framesWrittenOrError >= 0) {
                     bufferFramesWritten += framesWrittenOrError;
                 } else {
