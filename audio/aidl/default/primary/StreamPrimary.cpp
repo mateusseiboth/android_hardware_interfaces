@@ -108,7 +108,12 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
         if (mIsInput) memset(buffer, 0, frameCount * mFrameSizeBytes);
         mSkipNextTransfer = false;
     }
-    if (!mIsAsynchronous) {
+    // A capture device paces the recording itself: transfer() waits on its data, so a read that
+    // took longer than real time is not a lead to win back. Skipping the next one replaced 4096
+    // frames of the microphone with silence every 0.6 s on real hardware (issue #72 of
+    // android_device_pc_x86_64), and the I/O thread, blocked on the unread pipe, overran the
+    // buffer of the sound card. Only playback keeps the pacing made for the emulator.
+    if (!mIsAsynchronous && !mIsInput) {
         const long bufferDurationUs =
                 (*actualFrameCount) * MICROS_PER_SECOND / mContext.getSampleRate();
         const auto totalDurationUs =
