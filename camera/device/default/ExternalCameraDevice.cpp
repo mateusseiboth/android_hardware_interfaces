@@ -23,6 +23,7 @@
 #include <aidl/android/hardware/camera/common/Status.h>
 #include <convert.h>
 #include <linux/videodev2.h>
+#include <fstream>
 #include <regex>
 #include <set>
 
@@ -46,6 +47,19 @@ constexpr int MAX_RETRY = 5;                  // Allow retry v4l2 open failures 
 constexpr int OPEN_RETRY_SLEEP_US = 100'000;  // 100ms * MAX_RETRY = 0.5 seconds
 
 const std::regex kDevicePathRE("/dev/video([0-9]+)");
+
+// A webcam soldered into the machine (a laptop's) is fixed to the USB port: the kernel says so in
+// "removable" of the USB device that owns the video interface. Anything else is a plug-in webcam.
+bool isBuiltInWebcam(const std::string& devicePath) {
+    std::smatch sm;
+    if (!std::regex_match(devicePath, sm, kDevicePathRE)) {
+        return false;
+    }
+    const std::string interfaceDir = "/sys/class/video4linux/video" + sm[1].str() + "/device";
+    std::ifstream removable(interfaceDir + "/../removable");
+    std::string value;
+    return removable >> value && value == "fixed";
+}
 }  // namespace
 
 std::string ExternalCameraDevice::kDeviceVersion = "1.1";
@@ -420,7 +434,10 @@ status_t ExternalCameraDevice::initDefaultCharsKeys(
     const uint8_t opticalStabilizationMode = ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF;
     UPDATE(ANDROID_LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION, &opticalStabilizationMode, 1);
 
-    const uint8_t facing = ANDROID_LENS_FACING_EXTERNAL;
+    // Apps mirror the preview only for a front camera: a laptop's own webcam has to say so, or the
+    // call shows the image the wrong way round (#172). A plug-in webcam stays external.
+    const uint8_t facing = isBuiltInWebcam(mDevicePath) ? ANDROID_LENS_FACING_FRONT
+                                                        : ANDROID_LENS_FACING_EXTERNAL;
     UPDATE(ANDROID_LENS_FACING, &facing, 1);
 
     // android.noiseReduction
