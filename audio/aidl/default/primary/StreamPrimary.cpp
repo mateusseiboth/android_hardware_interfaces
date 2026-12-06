@@ -195,6 +195,12 @@ StreamPrimary::AlsaDeviceId StreamPrimary::getCardAndDeviceId(
         // device's init script names its PCM, as "CARD_<n>_DEV_<m>".
         deviceAddress = ::android::base::GetProperty("vendor.audio.mic.alsa", "");
     }
+    if (deviceAddress.rfind("CARD_") == std::string::npos &&
+        devices[0].type.type == AudioDeviceType::OUT_SPEAKER) {
+        // On a SoundWire card (SOF) the speakers are not on the first playback PCM (the headset
+        // jack's): the device's init script names theirs, as "CARD_<n>_DEV_<m>".
+        deviceAddress = ::android::base::GetProperty("vendor.audio.speaker.alsa", "");
+    }
     AlsaDeviceId cardAndDeviceId;
     if (const size_t suffixPos = deviceAddress.rfind("CARD_");
         suffixPos == std::string::npos ||
