@@ -155,7 +155,14 @@ int32_t ModulePrimary::getNominalLatencyMs(const AudioPortConfig& portConfig) {
     // the virtual Android device implementation to pass CTS. Hardware implementations
     // should have significantly lower latency.
     static constexpr int32_t kStandardLatencyMs = 85;
-    return hasMmapFlag(portConfig.flags.value()) ? kLowLatencyMs : kStandardLatencyMs;
+    // A PC's sound card takes the data as it arrives (StreamAlsaMonoPipe writes playback straight
+    // to it), so playback uses the buffer AudioFlinger's mixer wants at the least: 20 ms. At 85 ms
+    // the mixer, the pipe and the sound card each held a buffer that long and a game's sound came
+    // a third of a second late (#167). Capture keeps its buffer, which its own fixes were tuned on.
+    static constexpr int32_t kOutputLatencyMs = 20;
+    const AudioIoFlags& flags = portConfig.flags.value();
+    if (hasMmapFlag(flags)) return kLowLatencyMs;
+    return flags.getTag() == AudioIoFlags::Tag::output ? kOutputLatencyMs : kStandardLatencyMs;
 }
 
 ndk::ScopedAStatus ModulePrimary::getFlushFromFrameSupport(const AudioPortConfig& in_config,

@@ -84,6 +84,13 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
         status != ::android::OK) {
         return status;
     }
+    if (!mIsInput) {
+        // Playback goes straight to the sound card from the stream's worker: the write blocks until
+        // the card has room, which paces the stream. The pipe and its thread added a buffer of
+        // delay and, when full, dropped frames (#167).
+        mAlsaDeviceProxies = std::move(alsaDeviceProxies);
+        return ::android::OK;
+    }
     for (size_t i = 0; i < alsaDeviceProxies.size(); ++i) {
         auto sink = makeSink(mIsInput);  // Do not block the writer when it is on our thread.
         if (sink != nullptr) {
@@ -151,13 +158,12 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
     } else {
         alsa::applyGain(buffer, mGain, bytesToTransfer, mConfig.value().format, mConfig->channels);
         for (size_t i = 0; i < mAlsaDeviceProxies.size(); ++i) {
-            LOG(VERBOSE) << __func__ << ": writing into sink " << i;
-            ssize_t framesWritten = mSinks[i]->write(buffer, frameCount);
-            LOG_IF(FATAL, framesWritten < 0) << "Error writing into the pipe: " << framesWritten;
-            if (ssize_t framesLost = static_cast<ssize_t>(frameCount) - framesWritten;
-                framesLost > 0) {
-                LOG(WARNING) << __func__ << ": sink " << i << " incomplete data sent, dropping "
-                             << framesLost << " frames";
+            if (int ret = proxy_write_with_retries(mAlsaDeviceProxies[i].get(), buffer,
+                                                   bytesToTransfer, mReadWriteRetries);
+                ret != 0) {
+                LOG(WARNING) << __func__ << ": write failed for device " << i << ": " << ret;
+                // A card that refuses the data no longer paces the stream: wait a buffer's time.
+                usleep(static_cast<useconds_t>(frameCount * 1000000 / mSampleRate));
             }
             maxLatency = std::max(maxLatency, proxy_get_latency(mAlsaDeviceProxies[i].get()));
         }

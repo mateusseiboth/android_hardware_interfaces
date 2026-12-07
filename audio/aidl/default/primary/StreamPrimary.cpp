@@ -97,42 +97,11 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
     if (isStubStreamOnWorker()) {
         return mStubDriver.transfer(buffer, frameCount, actualFrameCount, latencyMs);
     }
-    // This is a workaround for the emulator implementation which has a host-side buffer
-    // and is not being able to achieve real-time behavior similar to ADSPs (b/302587331).
-    if (!mSkipNextTransfer) {
-        RETURN_STATUS_IF_ERROR(
-                StreamAlsaMonoPipe::transfer(buffer, frameCount, actualFrameCount, latencyMs));
-    } else {
-        LOG(DEBUG) << __func__ << ": skipping transfer (" << frameCount << " frames)";
-        *actualFrameCount = frameCount;
-        if (mIsInput) memset(buffer, 0, frameCount * mFrameSizeBytes);
-        mSkipNextTransfer = false;
-    }
-    // A capture device paces the recording itself: transfer() waits on its data, so a read that
-    // took longer than real time is not a lead to win back. Skipping the next one replaced 4096
-    // frames of the microphone with silence every 0.6 s on real hardware (issue #72 of
-    // android_device_pc_x86_64), and the I/O thread, blocked on the unread pipe, overran the
-    // buffer of the sound card. Only playback keeps the pacing made for the emulator.
-    if (!mIsAsynchronous && !mIsInput) {
-        const long bufferDurationUs =
-                (*actualFrameCount) * MICROS_PER_SECOND / mContext.getSampleRate();
-        const auto totalDurationUs =
-                (::android::uptimeNanos() - mStartTimeNs) / NANOS_PER_MICROSECOND;
-        mFramesSinceStart += *actualFrameCount;
-        const long totalOffsetUs =
-                mFramesSinceStart * MICROS_PER_SECOND / mContext.getSampleRate() - totalDurationUs;
-        LOG(VERBOSE) << __func__ << ": totalOffsetUs " << totalOffsetUs;
-        if (totalOffsetUs > 0) {
-            const long sleepTimeUs = std::min(totalOffsetUs, bufferDurationUs);
-            LOG(VERBOSE) << __func__ << ": sleeping for " << sleepTimeUs << " us";
-            usleep(sleepTimeUs);
-        } else {
-            mSkipNextTransfer = true;
-        }
-    } else {
-        LOG(VERBOSE) << __func__ << ": asynchronous transfer";
-    }
-    return ::android::OK;
+    // The sound card paces playback (its write blocks until it has room) and a capture waits on the
+    // microphone's data. The pacing made for the emulator (b/302587331) slept to keep to real time
+    // and, once a transfer ran late, skipped the next one: on real hardware that threw away a whole
+    // buffer of the game's sound each time AudioFlinger was late, a crackle (#167).
+    return StreamAlsaMonoPipe::transfer(buffer, frameCount, actualFrameCount, latencyMs);
 }
 
 ::android::status_t StreamPrimary::refinePosition(StreamDescriptor::Position*) {
