@@ -74,6 +74,11 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
     bool isStub = true, shutdownAlsaStream = false;
     {
         std::lock_guard l(mLock);
+        if (mAlsaDeviceId != kStubDeviceId) {
+            // Look the PCM up again on every start: a property naming it may have appeared since the
+            // stream was opened at boot, before the sound card was ready (#162).
+            mAlsaDeviceId = getCardAndDeviceId(mConnectedDevices);
+        }
         isStub = mAlsaDeviceId == kStubDeviceId;
         shutdownAlsaStream =
                 mCurrAlsaDeviceId != mAlsaDeviceId && mCurrAlsaDeviceId != kStubDeviceId;
@@ -126,6 +131,7 @@ ndk::ScopedAStatus StreamPrimary::setConnectedDevices(const ConnectedDevices& de
         const bool useStubDriver = devices.empty() || useStubStream(mIsInput, devices[0]);
         std::lock_guard l(mLock);
         mAlsaDeviceId = useStubDriver ? kStubDeviceId : getCardAndDeviceId(devices);
+        mConnectedDevices = devices;
     }
     if (!devices.empty()) {
         auto streamDataProcessor = getContext().getStreamDataProcessor().lock();

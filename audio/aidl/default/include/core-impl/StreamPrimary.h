@@ -73,6 +73,10 @@ class StreamPrimary : public StreamAlsaMonoPipe {
     DriverStubImpl mStubDriver;
     mutable std::mutex mLock;
     AlsaDeviceId mAlsaDeviceId GUARDED_BY(mLock) = kStubDeviceId;
+    // The devices the stream is connected to, kept so that start() can look up their PCM again: the
+    // speakers' and the built-in microphone's PCM come from properties the device's init script may set
+    // after the stream was opened (a SoundWire card shows up late).
+    ConnectedDevices mConnectedDevices GUARDED_BY(mLock);
 
     // Used by the worker thread only.
     AlsaDeviceId mCurrAlsaDeviceId = kStubDeviceId;
