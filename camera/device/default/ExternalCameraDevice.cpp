@@ -23,6 +23,7 @@
 #include <aidl/android/hardware/camera/common/Status.h>
 #include <convert.h>
 #include <linux/videodev2.h>
+#include <algorithm>
 #include <fstream>
 #include <regex>
 #include <set>
@@ -40,8 +41,10 @@ namespace {
 // Other formats to consider in the future:
 // * V4L2_PIX_FMT_YVU420 (== YV12)
 // * V4L2_PIX_FMT_YVYU (YVYU: can be converted to YV12 or other YUV420_888 formats)
-const std::array<uint32_t, /*size*/ 2> kSupportedFourCCs{
-        {V4L2_PIX_FMT_MJPEG, V4L2_PIX_FMT_Z16}};  // double braces required in C++11
+// YUYV is the one format of the FaceTime HD camera in MacBooks (a PCIe camera with no MJPEG): a webcam that
+// has both keeps MJPEG (getCandidateSupportedFormatsLocked drops its YUYV sizes).
+const std::array<uint32_t, /*size*/ 3> kSupportedFourCCs{
+        {V4L2_PIX_FMT_MJPEG, V4L2_PIX_FMT_YUYV, V4L2_PIX_FMT_Z16}};  // double braces required in C++11
 
 constexpr int MAX_RETRY = 5;                  // Allow retry v4l2 open failures a few times.
 constexpr int OPEN_RETRY_SLEEP_US = 100'000;  // 100ms * MAX_RETRY = 0.5 seconds
@@ -56,6 +59,10 @@ bool isBuiltInWebcam(const std::string& devicePath) {
         return false;
     }
     const std::string interfaceDir = "/sys/class/video4linux/video" + sm[1].str() + "/device";
+    // A PCIe camera (the FaceTime HD of a MacBook) sits on the board itself: only PCI devices have "vendor".
+    if (std::ifstream(interfaceDir + "/vendor").good()) {
+        return true;
+    }
     std::ifstream removable(interfaceDir + "/../removable");
     std::string value;
     return removable >> value && value == "fixed";
@@ -346,6 +353,7 @@ status_t ExternalCameraDevice::initAvailableCapabilities(
                 hasDepth = true;
                 break;
             case V4L2_PIX_FMT_MJPEG:
+            case V4L2_PIX_FMT_YUYV:
                 hasColor = true;
                 break;
             default:
@@ -650,6 +658,8 @@ status_t ExternalCameraDevice::initOutputCharsKeys(
 
     bool hasDepth = false;
     bool hasColor = false;
+    // The color format the camera streams in: its sizes are the only color ones in mSupportedFormats.
+    uint32_t colorFourcc = V4L2_PIX_FMT_MJPEG;
 
     // For V4L2_PIX_FMT_Z16
     std::array<int, /*size*/ 1> halDepthFormats{{HAL_PIXEL_FORMAT_Y16}};
@@ -663,7 +673,9 @@ status_t ExternalCameraDevice::initOutputCharsKeys(
                 hasDepth = true;
                 break;
             case V4L2_PIX_FMT_MJPEG:
+            case V4L2_PIX_FMT_YUYV:
                 hasColor = true;
+                colorFourcc = supportedFormat.fourcc;
                 break;
             default:
                 ALOGW("%s: format %c%c%c%c is not supported!", __FUNCTION__,
@@ -687,7 +699,7 @@ status_t ExternalCameraDevice::initOutputCharsKeys(
     }
     if (hasColor) {
         status_t ret =
-                initOutputCharsKeysByFormat(metadata, V4L2_PIX_FMT_MJPEG, halFormats,
+                initOutputCharsKeysByFormat(metadata, colorFourcc, halFormats,
                                             ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT,
                                             ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS,
                                             ANDROID_SCALER_AVAILABLE_MIN_FRAME_DURATIONS,
@@ -896,6 +908,17 @@ void ExternalCameraDevice::updateFpsBounds(
     }
 }
 
+void ExternalCameraDevice::dropYuyvWhenMjpeg(std::vector<SupportedV4L2Format>* pFmts) {
+    const auto isFourcc = [](uint32_t fourcc) {
+        return [fourcc](const SupportedV4L2Format& fmt) { return fmt.fourcc == fourcc; };
+    };
+    if (std::none_of(pFmts->begin(), pFmts->end(), isFourcc(V4L2_PIX_FMT_MJPEG))) {
+        return;
+    }
+    pFmts->erase(std::remove_if(pFmts->begin(), pFmts->end(), isFourcc(V4L2_PIX_FMT_YUYV)),
+                 pFmts->end());
+}
+
 std::vector<SupportedV4L2Format> ExternalCameraDevice::getCandidateSupportedFormatsLocked(
         int fd, CroppingType cropType,
         const std::vector<ExternalCameraConfig::FpsLimitation>& fpsLimits,
@@ -960,6 +983,7 @@ std::vector<SupportedV4L2Format> ExternalCameraDevice::getCandidateSupportedForm
         }
         fmtdesc.index++;
     }
+    dropYuyvWhenMjpeg(&outFmts);
     trimSupportedFormats(cropType, &outFmts);
     return outFmts;
 }

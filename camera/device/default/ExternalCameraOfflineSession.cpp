@@ -389,7 +389,8 @@ bool ExternalCameraOfflineSession::OutputThread::threadLoop() {
         return false;
     };
 
-    if (req->frameIn->mFourcc != V4L2_PIX_FMT_MJPEG && req->frameIn->mFourcc != V4L2_PIX_FMT_Z16) {
+    if (req->frameIn->mFourcc != V4L2_PIX_FMT_MJPEG && req->frameIn->mFourcc != V4L2_PIX_FMT_YUYV &&
+        req->frameIn->mFourcc != V4L2_PIX_FMT_Z16) {
         return onDeviceError("%s: do not support V4L2 format %c%c%c%c", __FUNCTION__,
                              req->frameIn->mFourcc & 0xFF, (req->frameIn->mFourcc >> 8) & 0xFF,
                              (req->frameIn->mFourcc >> 16) & 0xFF,
@@ -413,14 +414,27 @@ bool ExternalCameraOfflineSession::OutputThread::threadLoop() {
     }
 
     // TODO: in some special case maybe we can decode jpg directly to gralloc output?
-    if (req->frameIn->mFourcc == V4L2_PIX_FMT_MJPEG) {
+    if (req->frameIn->mFourcc == V4L2_PIX_FMT_MJPEG || req->frameIn->mFourcc == V4L2_PIX_FMT_YUYV) {
         ATRACE_BEGIN("MJPGtoI420");
-        int convRes = libyuv::MJPGToI420(
-                inData, inDataSize, static_cast<uint8_t*>(mYu12FrameLayout.y),
-                mYu12FrameLayout.yStride, static_cast<uint8_t*>(mYu12FrameLayout.cb),
-                mYu12FrameLayout.cStride, static_cast<uint8_t*>(mYu12FrameLayout.cr),
-                mYu12FrameLayout.cStride, mYu12Frame->mWidth, mYu12Frame->mHeight,
-                mYu12Frame->mWidth, mYu12Frame->mHeight);
+        int convRes =
+                req->frameIn->mFourcc == V4L2_PIX_FMT_YUYV
+                        ? libyuv::YUY2ToI420(
+                                  inData, mYu12Frame->mWidth * 2,
+                                  static_cast<uint8_t*>(mYu12FrameLayout.y),
+                                  mYu12FrameLayout.yStride,
+                                  static_cast<uint8_t*>(mYu12FrameLayout.cb),
+                                  mYu12FrameLayout.cStride,
+                                  static_cast<uint8_t*>(mYu12FrameLayout.cr),
+                                  mYu12FrameLayout.cStride, mYu12Frame->mWidth,
+                                  mYu12Frame->mHeight)
+                        : libyuv::MJPGToI420(
+                                  inData, inDataSize, static_cast<uint8_t*>(mYu12FrameLayout.y),
+                                  mYu12FrameLayout.yStride,
+                                  static_cast<uint8_t*>(mYu12FrameLayout.cb),
+                                  mYu12FrameLayout.cStride,
+                                  static_cast<uint8_t*>(mYu12FrameLayout.cr),
+                                  mYu12FrameLayout.cStride, mYu12Frame->mWidth,
+                                  mYu12Frame->mHeight, mYu12Frame->mWidth, mYu12Frame->mHeight);
         ATRACE_END();
 
         if (convRes != 0) {

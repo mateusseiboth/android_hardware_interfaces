@@ -119,6 +119,8 @@ class ExternalCameraDevice : public BnCameraDevice {
             const std::vector<ExternalCameraConfig::FpsLimitation>& fpsLimits,
             const std::vector<ExternalCameraConfig::FpsLimitation>& depthFpsLimits,
             const Size& minStreamSize, bool depthEnabled);
+    // A webcam that streams MJPEG keeps it: its YUYV sizes leave the list.
+    static void dropYuyvWhenMjpeg(/*inout*/ std::vector<SupportedV4L2Format>* pFmts);
     // Trim supported format list by the cropping type. Also sort output formats by width/height
     static void trimSupportedFormats(CroppingType cropType,
                                      /*inout*/ std::vector<SupportedV4L2Format>* pFmts);
