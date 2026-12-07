@@ -193,10 +193,22 @@ void StreamAlsaMonoPipe::inputIoThread(size_t idx) {
                                       : mBufferSizeFrames;
     const size_t bufferSize = readFrames * mFrameSizeBytes;
     std::vector<char> buffer(bufferSize);
+    // A PCM opened with a format or channel count other than the stream's is read as is and converted.
+    const bool convert = mHwConfig.has_value() && (mHwConfig->format != mConfig->format ||
+                                                   mHwConfig->channels != mConfig->channels);
+    std::vector<char> hwBuffer(
+            convert ? readFrames * pcm_format_to_bits(mHwConfig->format) / 8 * mHwConfig->channels
+                    : 0);
     while (mIoThreadIsRunning) {
-        if (int ret = proxy_read_with_retries(mAlsaDeviceProxies[idx].get(), &buffer[0], bufferSize,
-                                              mReadWriteRetries);
-            ret == 0) {
+        char* target = convert ? hwBuffer.data() : buffer.data();
+        const size_t targetSize = convert ? hwBuffer.size() : bufferSize;
+        int ret = proxy_read_with_retries(mAlsaDeviceProxies[idx].get(), target, targetSize,
+                                          mReadWriteRetries);
+        if (ret == 0 && convert) {
+            alsa::convertCapture(hwBuffer.data(), mHwConfig->format, mHwConfig->channels,
+                                 buffer.data(), mConfig->format, mConfig->channels, readFrames);
+        }
+        if (ret == 0) {
             size_t bufferFramesWritten = 0;
             while (bufferFramesWritten < readFrames) {
                 if (!mIoThreadIsRunning) return;

@@ -63,6 +63,9 @@ class StreamAlsaBase : public StreamCommonImpl {
     const bool mIsInput;
     const std::optional<struct pcm_config> mConfig;
     const int mReadWriteRetries;
+    // What a built-in capture PCM was opened with when it does not take the stream's format or channel
+    // count (SOF DMICs); the capture thread converts. Set by openDeviceProxies().
+    std::optional<struct pcm_config> mHwConfig;
 
     std::atomic<float> mGain = 1.0;
 

@@ -119,8 +119,12 @@ ndk::ScopedAStatus StreamAlsaBase::setGain(float gain) {
                     device, const_cast<struct pcm_config*>(&mConfig.value()),
                     true /*require_exact_match*/);
         } else {
-            proxy = alsa::openProxyForAttachedDevice(
-                    device, const_cast<struct pcm_config*>(&mConfig.value()), mBufferSizeFrames);
+            struct pcm_config config = mConfig.value();
+            if (mIsInput) {
+                config = alsa::pickCaptureConfig(device, config);
+                mHwConfig = config;
+            }
+            proxy = alsa::openProxyForAttachedDevice(device, &config, mBufferSizeFrames);
         }
         if (proxy.get() == nullptr) {
             return ::android::NO_INIT;

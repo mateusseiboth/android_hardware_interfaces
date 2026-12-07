@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include <algorithm>
+#include <cstring>
 #include <map>
 #include <set>
 
@@ -465,6 +467,151 @@ void resetTransferredFrames(DeviceProxy& proxy, uint64_t frames) {
 
 AudioFormatDescription c2aidl_pcm_format_AudioFormatDescription(enum pcm_format legacy) {
     return findValueOrDefault(getPcmFormatToAudioFormatDescMap(), legacy, AudioFormatDescription());
+}
+
+namespace {
+
+constexpr unsigned int kMaxConvertedChannels = 8;
+constexpr float kInt32Scale = 2147483648.0f;
+
+// Every format is read into, and written from, a 32-bit sample holding the value left-aligned.
+using ReadSample = int32_t (*)(const uint8_t*);
+using WriteSample = void (*)(uint8_t*, int32_t);
+
+struct SampleCodec {
+    unsigned int bytes;
+    ReadSample read;
+    WriteSample write;
+};
+
+int32_t readS16(const uint8_t* p) {
+    int16_t v;
+    memcpy(&v, p, sizeof(v));
+    return static_cast<int32_t>(static_cast<uint32_t>(static_cast<uint16_t>(v)) << 16);
+}
+int32_t readS32(const uint8_t* p) {
+    int32_t v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+int32_t readS24(const uint8_t* p) {
+    return static_cast<int32_t>(static_cast<uint32_t>(readS32(p)) << 8);
+}
+int32_t readS24In3(const uint8_t* p) {
+    return static_cast<int32_t>((static_cast<uint32_t>(p[0]) << 8) |
+                                (static_cast<uint32_t>(p[1]) << 16) |
+                                (static_cast<uint32_t>(p[2]) << 24));
+}
+int32_t readFloat(const uint8_t* p) {
+    float v;
+    memcpy(&v, p, sizeof(v));
+    const float scaled = std::clamp(v, -1.0f, 1.0f) * 2147483520.0f;
+    return static_cast<int32_t>(scaled);
+}
+void writeS16(uint8_t* p, int32_t v) {
+    const int16_t out = static_cast<int16_t>(v >> 16);
+    memcpy(p, &out, sizeof(out));
+}
+void writeS32(uint8_t* p, int32_t v) {
+    memcpy(p, &v, sizeof(v));
+}
+void writeS24(uint8_t* p, int32_t v) {
+    writeS32(p, v >> 8);
+}
+void writeS24In3(uint8_t* p, int32_t v) {
+    p[0] = static_cast<uint8_t>(v >> 8);
+    p[1] = static_cast<uint8_t>(v >> 16);
+    p[2] = static_cast<uint8_t>(v >> 24);
+}
+void writeFloat(uint8_t* p, int32_t v) {
+    const float out = static_cast<float>(v) / kInt32Scale;
+    memcpy(p, &out, sizeof(out));
+}
+
+const std::map<enum pcm_format, SampleCodec>& getSampleCodecs() {
+    static const std::map<enum pcm_format, SampleCodec> codecs = {
+            {PCM_FORMAT_S16_LE, {2, readS16, writeS16}},
+            {PCM_FORMAT_S32_LE, {4, readS32, writeS32}},
+            {PCM_FORMAT_S24_LE, {4, readS24, writeS24}},
+            {PCM_FORMAT_S24_3LE, {3, readS24In3, writeS24In3}},
+            {PCM_FORMAT_FLOAT_LE, {4, readFloat, writeFloat}},
+    };
+    return codecs;
+}
+
+// The formats to try, best first, when a capture PCM does not take the stream's.
+const std::vector<enum pcm_format>& getCaptureFormatPreference() {
+    static const std::vector<enum pcm_format> preference = {
+            PCM_FORMAT_S16_LE, PCM_FORMAT_S32_LE, PCM_FORMAT_S24_LE, PCM_FORMAT_S24_3LE,
+            PCM_FORMAT_FLOAT_LE};
+    return preference;
+}
+
+unsigned int clampToRange(unsigned int wanted, unsigned int min, unsigned int max) {
+    return std::clamp(wanted, min, std::max(min, max));
+}
+
+}  // namespace
+
+struct pcm_config pickCaptureConfig(const DeviceProfile& deviceProfile,
+                                    const struct pcm_config& wanted) {
+    struct pcm_config picked = wanted;
+    struct pcm_params* params = pcm_params_get(deviceProfile.card, deviceProfile.device, PCM_IN);
+    if (params == nullptr) {
+        LOG(WARNING) << __func__ << ": cannot read the parameters of " << deviceProfile;
+        return picked;
+    }
+    picked.channels = clampToRange(wanted.channels, pcm_params_get_min(params, PCM_PARAM_CHANNELS),
+                                   pcm_params_get_max(params, PCM_PARAM_CHANNELS));
+    if (!pcm_params_format_test(params, wanted.format)) {
+        for (const auto format : getCaptureFormatPreference()) {
+            if (!pcm_params_format_test(params, format)) continue;
+            picked.format = format;
+            break;
+        }
+    }
+    LOG(INFO) << __func__ << ": " << deviceProfile << " wanted format " << wanted.format
+              << " channels " << wanted.channels << ", opens format " << picked.format
+              << " channels " << picked.channels << " (PCM takes channels "
+              << pcm_params_get_min(params, PCM_PARAM_CHANNELS) << "-"
+              << pcm_params_get_max(params, PCM_PARAM_CHANNELS) << ", rate "
+              << pcm_params_get_min(params, PCM_PARAM_RATE) << "-"
+              << pcm_params_get_max(params, PCM_PARAM_RATE) << ")";
+    pcm_params_free(params);
+    return picked;
+}
+
+bool convertCapture(const void* src, enum pcm_format srcFormat, unsigned int srcChannels, void* dst,
+                    enum pcm_format dstFormat, unsigned int dstChannels, size_t frames) {
+    const auto& codecs = getSampleCodecs();
+    const auto srcCodec = codecs.find(srcFormat);
+    const auto dstCodec = codecs.find(dstFormat);
+    if (srcCodec == codecs.end() || dstCodec == codecs.end() || srcChannels == 0 ||
+        dstChannels == 0 || srcChannels > kMaxConvertedChannels ||
+        dstChannels > kMaxConvertedChannels) {
+        return false;
+    }
+    const auto* in = static_cast<const uint8_t*>(src);
+    auto* out = static_cast<uint8_t*>(dst);
+    const size_t inFrameBytes = srcCodec->second.bytes * srcChannels;
+    const size_t outFrameBytes = dstCodec->second.bytes * dstChannels;
+    int32_t samples[kMaxConvertedChannels];
+    for (size_t frame = 0; frame < frames; ++frame) {
+        for (unsigned int c = 0; c < srcChannels; ++c) {
+            samples[c] = srcCodec->second.read(in + frame * inFrameBytes + c * srcCodec->second.bytes);
+        }
+        // Mono is the mean of the first two microphones; otherwise the first channels are kept and
+        // a missing one repeats the last.
+        const int32_t mono =
+                static_cast<int32_t>((static_cast<int64_t>(samples[0]) +
+                                      samples[std::min(1u, srcChannels - 1)]) /
+                                     2);
+        for (unsigned int c = 0; c < dstChannels; ++c) {
+            const int32_t value = dstChannels == 1 ? mono : samples[std::min(c, srcChannels - 1)];
+            dstCodec->second.write(out + frame * outFrameBytes + c * dstCodec->second.bytes, value);
+        }
+    }
+    return true;
 }
 
 pcm_format aidl2c_AudioFormatDescription_pcm_format(const AudioFormatDescription& aidl) {
