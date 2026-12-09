@@ -52,6 +52,10 @@ class ModulePrimary final : public Module {
             int32_t bufferSizeFrames, int32_t frameSizeBytes, MmapBufferDescriptor* desc) override;
     int32_t getNominalLatencyMs(
             const ::aidl::android::media::audio::common::AudioPortConfig& portConfig) override;
+    // The HDMI and DisplayPort output: its profiles come from the display's ELD (#250).
+    ndk::ScopedAStatus populateConnectedDevicePort(
+            ::aidl::android::media::audio::common::AudioPort* audioPort,
+            int32_t nextPortId) override;
 
   private:
     ChildInterface<ITelephony> mTelephony;

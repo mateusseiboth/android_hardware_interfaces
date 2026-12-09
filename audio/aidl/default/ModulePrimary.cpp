@@ -14,12 +14,20 @@
  * limitations under the License.
  */
 
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <optional>
+#include <set>
+#include <utility>
 #include <vector>
 
 #define LOG_TAG "AHAL_ModulePrimary"
 #include <Log.h>
 #include <Utils.h>
+#include <tinyalsa/mixer.h>
 
+#include "alsa/UtilsAlsa.h"
 #include "core-impl/Configuration.h"
 #include "core-impl/ModulePrimary.h"
 #include "core-impl/StreamMmapStub.h"
@@ -33,6 +41,9 @@ using aidl::android::hardware::audio::common::hasMmapFlag;
 using aidl::android::hardware::audio::common::SinkMetadata;
 using aidl::android::hardware::audio::common::SourceMetadata;
 using aidl::android::hardware::audio::core::StreamDescriptor;
+using aidl::android::media::audio::common::AudioChannelLayout;
+using aidl::android::media::audio::common::AudioDeviceAddress;
+using aidl::android::media::audio::common::AudioDeviceDescription;
 using aidl::android::media::audio::common::AudioInputFlags;
 using aidl::android::media::audio::common::AudioIoFlags;
 using aidl::android::media::audio::common::AudioOffloadInfo;
@@ -40,10 +51,134 @@ using aidl::android::media::audio::common::AudioOutputFlags;
 using aidl::android::media::audio::common::AudioPort;
 using aidl::android::media::audio::common::AudioPortConfig;
 using aidl::android::media::audio::common::AudioPortExt;
+using aidl::android::media::audio::common::AudioProfile;
 using aidl::android::media::audio::common::FlushFromFrameSupport;
 using aidl::android::media::audio::common::MicrophoneInfo;
 
 namespace aidl::android::hardware::audio::core {
+
+namespace {
+
+// HDMI and DisplayPort (#250). The framework (HdmiAudioJackObserver) connects AUDIO_DEVICE_OUT_HDMI with
+// the PCM of the display's jack as its address, "CARD_<n>_DEV_<m>", and StreamPrimary opens that PCM.
+using AlsaPcm = std::pair<int, int>;
+
+// The display's ELD (EDID-Like Data), kept by the kernel in the "ELD" control of the PCM: byte 4 holds
+// the length of the monitor name, which starts at byte 20, and byte 5 the number of short audio
+// descriptors that follow the name. A descriptor is 3 bytes: the format and channel count, then the
+// sample rates.
+constexpr size_t kEldNameOffset = 20;
+constexpr size_t kSadSize = 3;
+constexpr int kSadFormatLpcm = 1;
+constexpr std::array<int, 7> kSadSampleRates = {32000, 44100, 48000, 88200, 96000, 176400, 192000};
+// AudioFlinger mixes at the output's rate: above 48 kHz it would mix every sound at the display's
+// highest rate (192 kHz on most TVs).
+constexpr int kMaxSampleRate = 48000;
+// Stereo, and 5.1 and 7.1 when the display takes them.
+constexpr std::array<unsigned, 3> kChannelCounts = {2, 6, 8};
+
+struct HdmiCapabilities {
+    unsigned maxChannels = 0;
+    std::set<int> sampleRates;
+};
+
+std::optional<AlsaPcm> getAlsaPcm(const AudioPort& port) {
+    const auto& device = port.ext.get<AudioPortExt::device>().device;
+    if (device.address.getTag() != AudioDeviceAddress::id) return std::nullopt;
+    AlsaPcm pcm;
+    if (sscanf(device.address.get<AudioDeviceAddress::id>().c_str(), "CARD_%d_DEV_%d", &pcm.first,
+               &pcm.second) != 2) {
+        return std::nullopt;
+    }
+    return pcm;
+}
+
+std::vector<uint8_t> readEld(const AlsaPcm& pcm) {
+    std::vector<uint8_t> eld;
+    struct mixer* mixer = mixer_open(pcm.first);
+    if (mixer == nullptr) return eld;
+    if (struct mixer_ctl* ctl = mixer_get_ctl_by_name_and_device(mixer, "ELD", pcm.second);
+        ctl != nullptr) {
+        eld.resize(mixer_ctl_get_num_values(ctl));
+        if (eld.empty() || mixer_ctl_get_array(ctl, eld.data(), eld.size()) != 0) eld.clear();
+    }
+    mixer_close(mixer);
+    return eld;
+}
+
+HdmiCapabilities getEldCapabilities(const std::vector<uint8_t>& eld) {
+    HdmiCapabilities caps;
+    if (eld.size() < kEldNameOffset) return caps;
+    const size_t sadCount = eld[5] >> 4;
+    const size_t sadOffset = kEldNameOffset + (eld[4] & 0x1f);
+    for (size_t i = 0; i < sadCount && sadOffset + (i + 1) * kSadSize <= eld.size(); ++i) {
+        const uint8_t* sad = &eld[sadOffset + i * kSadSize];
+        if (((sad[0] >> 3) & 0xf) != kSadFormatLpcm) continue;
+        caps.maxChannels = std::max(caps.maxChannels, (sad[0] & 0x7) + 1u);
+        for (size_t r = 0; r < kSadSampleRates.size(); ++r) {
+            if (sad[1] & (1 << r)) caps.sampleRates.insert(kSadSampleRates[r]);
+        }
+    }
+    return caps;
+}
+
+// A PCM without an ELD control: its own limits, which the HD Audio driver sets from the ELD too.
+HdmiCapabilities getPcmCapabilities(const AlsaPcm& pcm) {
+    HdmiCapabilities caps;
+    auto proxy = alsa::readAlsaDeviceInfo(alsa::DeviceProfile{
+            .card = pcm.first, .device = pcm.second, .direction = PCM_OUT, .isExternal = true});
+    if (proxy.get() == nullptr) return caps;
+    const alsa_device_profile* profile = proxy.getProfile();
+    for (int i = 0; i < MAX_PROFILE_CHANNEL_COUNTS && profile->channel_counts[i] != 0; ++i) {
+        caps.maxChannels = std::max(caps.maxChannels, profile->channel_counts[i]);
+    }
+    for (int rate : alsa::getSampleRatesFromProfile(profile)) caps.sampleRates.insert(rate);
+    return caps;
+}
+
+// One 16-bit LPCM profile with the channel counts and sample rates the display takes.
+std::vector<AudioProfile> makeHdmiProfiles(const HdmiCapabilities& caps) {
+    std::vector<int> sampleRates;
+    for (int rate : caps.sampleRates) {
+        if (rate <= kMaxSampleRate) sampleRates.push_back(rate);
+    }
+    if (caps.maxChannels == 0 || sampleRates.empty()) return {};
+    std::vector<AudioChannelLayout> channelMasks;
+    for (unsigned count : kChannelCounts) {
+        if (count == 2 || count <= caps.maxChannels) {
+            channelMasks.push_back(alsa::getChannelLayoutMaskFromChannelCount(count, false));
+        }
+    }
+    return {AudioProfile{.format = alsa::c2aidl_pcm_format_AudioFormatDescription(PCM_FORMAT_S16_LE),
+                         .channelMasks = std::move(channelMasks),
+                         .sampleRates = std::move(sampleRates)}};
+}
+
+}  // namespace
+
+ndk::ScopedAStatus ModulePrimary::populateConnectedDevicePort(AudioPort* audioPort,
+                                                              int32_t nextPortId) {
+    if (audioPort->ext.getTag() != AudioPortExt::device ||
+        audioPort->ext.get<AudioPortExt::device>().device.type.connection !=
+                AudioDeviceDescription::CONNECTION_HDMI) {
+        return Module::populateConnectedDevicePort(audioPort, nextPortId);
+    }
+    const auto pcm = getAlsaPcm(*audioPort);
+    if (!pcm.has_value()) {
+        LOG(ERROR) << __func__ << ": no CARD_<n>_DEV_<m> address: " << audioPort->toString();
+        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
+    }
+    HdmiCapabilities caps = getEldCapabilities(readEld(*pcm));
+    if (caps.maxChannels == 0) caps = getPcmCapabilities(*pcm);
+    audioPort->profiles = makeHdmiProfiles(caps);
+    if (audioPort->profiles.empty()) {
+        LOG(ERROR) << __func__ << ": no LPCM on card " << pcm->first << " device " << pcm->second;
+        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
+    }
+    LOG(INFO) << __func__ << ": HDMI on card " << pcm->first << " device " << pcm->second << ": "
+              << ::android::internal::ToString(audioPort->profiles);
+    return ndk::ScopedAStatus::ok();
+}
 
 ndk::ScopedAStatus ModulePrimary::getTelephony(std::shared_ptr<ITelephony>* _aidl_return) {
     if (!mTelephony) {
