@@ -158,6 +158,14 @@ std::vector<AudioProfile> makeHdmiProfiles(const HdmiCapabilities& caps) {
 
 ndk::ScopedAStatus ModulePrimary::populateConnectedDevicePort(AudioPort* audioPort,
                                                               int32_t nextPortId) {
+    if (audioPort->ext.getTag() == AudioPortExt::device &&
+        audioPort->ext.get<AudioPortExt::device>().device.type.connection ==
+                AudioDeviceDescription::CONNECTION_ANALOG) {
+        // A wired headset, headphones or headset microphone plugged into the sound card's jack: it is
+        // the card's own analog PCM (card 0, device 0), like the speaker, with nothing to learn from
+        // the plug.
+        return ndk::ScopedAStatus::ok();
+    }
     if (audioPort->ext.getTag() != AudioPortExt::device ||
         audioPort->ext.get<AudioPortExt::device>().device.type.connection !=
                 AudioDeviceDescription::CONNECTION_HDMI) {
