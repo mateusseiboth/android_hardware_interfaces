@@ -209,6 +209,14 @@ struct HalStreamBuffer {
     buffer_handle_t* bufPtr;
     int acquireFence;
     bool fenceTimeout;
+
+    // The CPU usage the HAL locks an output buffer with: it only writes it. usage also holds
+    // the consumer's flags, CPU_READ_OFTEN for an app that reads the frames, and a lock with it
+    // made gralloc read the buffer in first: on AMD GPUs a GPU copy into a staging buffer and a
+    // wait, then a copy back at unlock, on every frame (#351).
+    static constexpr uint64_t kOutputLockUsage =
+            static_cast<uint64_t>(::aidl::android::hardware::graphics::common::BufferUsage::
+                                          CPU_WRITE_OFTEN);
 };
 
 struct HalRequest {

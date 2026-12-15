@@ -2710,7 +2710,7 @@ int ExternalCameraDeviceSession::OutputThread::createJpegLocked(
     const uint8_t* exifData = utils->getApp1Buffer();
 
     /* Lock the HAL jpeg code buffer */
-    void* bufPtr = sHandleImporter.lock(*(halBuf.bufPtr), static_cast<uint64_t>(halBuf.usage),
+    void* bufPtr = sHandleImporter.lock(*(halBuf.bufPtr), HalStreamBuffer::kOutputLockUsage,
                                         maxJpegCodeSize);
 
     if (!bufPtr) {
@@ -2926,7 +2926,7 @@ bool ExternalCameraDeviceSession::OutputThread::threadLoop() {
             } break;
             case PixelFormat::Y16: {
                 void* outLayout = sHandleImporter.lock(
-                        *(halBuf.bufPtr), static_cast<uint64_t>(halBuf.usage), inDataSize);
+                        *(halBuf.bufPtr), HalStreamBuffer::kOutputLockUsage, inDataSize);
 
                 std::memcpy(outLayout, inData, inDataSize);
 
@@ -2940,7 +2940,7 @@ bool ExternalCameraDeviceSession::OutputThread::threadLoop() {
                 android::Rect outRect{0, 0, static_cast<int32_t>(halBuf.width),
                                       static_cast<int32_t>(halBuf.height)};
                 android_ycbcr result = sHandleImporter.lockYCbCr(
-                        *(halBuf.bufPtr), static_cast<uint64_t>(halBuf.usage), outRect);
+                        *(halBuf.bufPtr), HalStreamBuffer::kOutputLockUsage, outRect);
                 ALOGV("%s: outLayout y %p cb %p cr %p y_str %zu c_str %zu c_step %zu", __FUNCTION__,
                       result.y, result.cb, result.cr, result.ystride, result.cstride,
                       result.chroma_step);
