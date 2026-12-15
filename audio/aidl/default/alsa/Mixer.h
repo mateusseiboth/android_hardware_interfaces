@@ -20,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,7 @@ class Mixer {
     enum Control {
         MASTER_SWITCH,
         MASTER_VOLUME,
+        HW_SWITCH,
         HW_VOLUME,
         MIC_SWITCH,
         MIC_GAIN,
@@ -61,9 +63,33 @@ class Mixer {
     using ControlNamesAndExpectedCtlType = std::pair<std::string, enum mixer_ctl_type>;
     using Controls = std::map<Control, struct mixer_ctl*>;
 
+    // pc (#355): the dB scale a volume control declares in its TLV. A volume (an amplitude in
+    // [0, 1], 1 being the control's maximum) goes to the raw value with that attenuation, instead
+    // of the same percentage of the raw range: on a dB-stepped control (USB DACs) that put the
+    // first volume step at half the range and the rest of the curve in the last few steps.
+    class DbScale {
+      public:
+        static std::optional<DbScale> read(int card, struct mixer_ctl* ctl);
+
+        double getDb(int rawValue) const;
+        int toRawValue(float volume) const;
+        float toVolume(int rawValue) const;
+
+      private:
+        DbScale(std::vector<unsigned int> tlv, int min, int max);
+
+        std::vector<unsigned int> mTlv;
+        int mMin;
+        int mMax;
+        double mMaxDb;
+    };
+    using DbScales = std::map<Control, DbScale>;
+
     friend std::ostream& operator<<(std::ostream&, Control);
     static const std::map<Control, std::vector<ControlNamesAndExpectedCtlType>> kPossibleControls;
     static Controls initializeMixerControls(struct mixer* mixer);
+    static DbScales initializeDbScales(int card, const Controls& controls);
+    static struct mixer_ctl* findSwitchOf(struct mixer* mixer, struct mixer_ctl* volumeCtl);
 
     ndk::ScopedAStatus findControl(Control ctl, struct mixer_ctl** result);
     ndk::ScopedAStatus getMixerControlMute(Control ctl, bool* muted);
@@ -75,10 +101,14 @@ class Mixer {
             REQUIRES(mMixerAccess);
     int getMixerControlValues(struct mixer_ctl* ctl, std::vector<int>* values)
             REQUIRES(mMixerAccess);
-    int setMixerControlPercent(struct mixer_ctl* ctl, int percent) REQUIRES(mMixerAccess);
+    int getMixerControlVolumes(Control ctl, struct mixer_ctl* mctl, std::vector<float>* volumes)
+            REQUIRES(mMixerAccess);
+    int setHwVolumeSwitch(const std::vector<float>& volumes) REQUIRES(mMixerAccess);
     int setMixerControlPercent(struct mixer_ctl* ctl, const std::vector<int>& percents)
             REQUIRES(mMixerAccess);
     int setMixerControlValue(struct mixer_ctl* ctl, int value) REQUIRES(mMixerAccess);
+    int setMixerControlVolumes(Control ctl, struct mixer_ctl* mctl,
+                               const std::vector<float>& volumes) REQUIRES(mMixerAccess);
 
     // Since ALSA functions do not use internal locking, enforce thread safety at our level.
     std::mutex mMixerAccess;
@@ -88,6 +118,9 @@ class Mixer {
     // read but not be modified. Each mixer_ctl object is owned by ALSA, it's life span is
     // the same as of the mixer itself.
     const Controls mMixerControls;
+    // pc (#355): the dB scales of the volume controls that declare one, read in the constructor.
+    // A control without one keeps the percentage of its raw range.
+    const DbScales mDbScales;
 };
 
 }  // namespace aidl::android::hardware::audio::core::alsa
