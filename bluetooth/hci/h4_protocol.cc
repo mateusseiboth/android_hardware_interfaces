@@ -146,8 +146,13 @@ void H4Protocol::OnDataReady() {
         return;
     }
     if (bytes_read < 0) {
+        // EPIPE is how the kernel reports that the HCI device behind a user channel went away: a USB
+        // controller reset on resume from sleep (btusb probes it again as a new hciN) or a dongle
+        // pulled out. It is a disconnection, not a reason to abort the HAL.
         if (errno == EPIPE) {
-            LOG_ALWAYS_FATAL("fatal error reading from UART (%s)", strerror(errno));
+            ALOGW("controller gone (%s), calling the disconnect callback", strerror(errno));
+            disconnected_ = true;
+            disconnect_cb_();
         } else {
             ALOGW("error reading from UART (%s)", strerror(errno));
         }

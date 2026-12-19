@@ -26,6 +26,7 @@
 #include <string.h>
 #include <sys/uio.h>
 #include <termios.h>
+#include <unistd.h>
 
 #include "log/log.h"
 
@@ -196,9 +197,16 @@ void BluetoothHci::initialize(const std::shared_ptr<hal::IBluetoothHciCallbacks>
             [this](const std::vector<uint8_t>& raw_sco) { mCb->scoDataReceived(raw_sco); },
             [this](const std::vector<uint8_t>& raw_event) { mCb->hciEventReceived(raw_event); },
             [this](const std::vector<uint8_t>& raw_iso) { mCb->isoDataReceived(raw_iso); },
-            [this]() {
-                ALOGI("HCI socket device disconnected");
-                mFdWatcher.StopWatchingFileDescriptors();
+            []() {
+                // The controller went away under the stack. On resume from sleep a USB controller
+                // that lost power is reset and btusb probes it again as a new hciN (Realtek and
+                // Intel radios do this every time): it comes back without the state the stack set
+                // up, and the AIDL HAL has no way to tell the stack to start over. Leave with a
+                // normal exit: init starts the HAL again, the stack sees the HAL go and restarts
+                // Bluetooth, and initialize() takes whichever hciN is there. Aborting here did the
+                // same with two crash reports, and the HAL left watching nothing did not recover.
+                ALOGW("HCI socket device disconnected, exiting so Bluetooth starts over");
+                _exit(0);
             });
     mFdWatcher.WatchFdForNonBlockingReads(mFd, [this](int) { mH4->OnDataReady(); });
 

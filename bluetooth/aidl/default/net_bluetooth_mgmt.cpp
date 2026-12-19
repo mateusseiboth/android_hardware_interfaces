@@ -23,6 +23,7 @@
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -205,6 +206,16 @@ int NetBluetoothMgmt::openRfkill() {
     int fd = open("/dev/rfkill", O_RDWR);
     if (fd < 0) {
         ALOGE("unable to open /dev/rfkill: %s", strerror(errno));
+        return -1;
+    }
+
+    // A write to /dev/rfkill before ueventd made the node leaves a plain file there, and the device
+    // never shows up: the reads give back what was written ("index:0 type:0 op:3") and Bluetooth
+    // cannot be unblocked.
+    struct stat st;
+    if (fstat(fd, &st) < 0 || !S_ISCHR(st.st_mode)) {
+        ALOGE("/dev/rfkill is not the rfkill device");
+        ::close(fd);
         return -1;
     }
 
