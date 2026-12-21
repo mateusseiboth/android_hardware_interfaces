@@ -56,6 +56,11 @@ class StreamAlsaBase : public StreamCommonImpl {
     // Helper used by subclass start() implementations to open ALSA device proxies.
     // Returns ::android::NO_INIT if no proxies could be opened, ::android::OK otherwise.
     ::android::status_t openDeviceProxies(std::vector<alsa::DeviceProxy>* proxies);
+    // Whether the opened built-in PCM takes another format or channel count than the stream's, so
+    // the data is converted on its way.
+    bool isHwConversionNeeded() const;
+    // The size of a frame as the opened PCM takes it, valid when 'isHwConversionNeeded'.
+    size_t getHwFrameSizeBytes() const;
 
     const size_t mBufferSizeFrames;
     const size_t mFrameSizeBytes;
@@ -63,8 +68,9 @@ class StreamAlsaBase : public StreamCommonImpl {
     const bool mIsInput;
     const std::optional<struct pcm_config> mConfig;
     const int mReadWriteRetries;
-    // What a built-in capture PCM was opened with when it does not take the stream's format or channel
-    // count (SOF DMICs); the capture thread converts. Set by openDeviceProxies().
+    // What a built-in PCM was opened with, which can differ from the stream's format or channel
+    // count (SOF DMICs, the Steam Deck's S32-only NAU8821 playback); the data is converted on its
+    // way. Set by openDeviceProxies() for an attached device, empty for an external one.
     std::optional<struct pcm_config> mHwConfig;
 
     std::atomic<float> mGain = 1.0;

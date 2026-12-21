@@ -539,8 +539,8 @@ const std::map<enum pcm_format, SampleCodec>& getSampleCodecs() {
     return codecs;
 }
 
-// The formats to try, best first, when a capture PCM does not take the stream's.
-const std::vector<enum pcm_format>& getCaptureFormatPreference() {
+// The formats to try, best first, when a PCM does not take the stream's.
+const std::vector<enum pcm_format>& getHwFormatPreference() {
     static const std::vector<enum pcm_format> preference = {
             PCM_FORMAT_S16_LE, PCM_FORMAT_S32_LE, PCM_FORMAT_S24_LE, PCM_FORMAT_S24_3LE,
             PCM_FORMAT_FLOAT_LE};
@@ -553,10 +553,11 @@ unsigned int clampToRange(unsigned int wanted, unsigned int min, unsigned int ma
 
 }  // namespace
 
-struct pcm_config pickCaptureConfig(const DeviceProfile& deviceProfile,
-                                    const struct pcm_config& wanted) {
+struct pcm_config pickHwConfig(const DeviceProfile& deviceProfile,
+                               const struct pcm_config& wanted) {
     struct pcm_config picked = wanted;
-    struct pcm_params* params = pcm_params_get(deviceProfile.card, deviceProfile.device, PCM_IN);
+    struct pcm_params* params =
+            pcm_params_get(deviceProfile.card, deviceProfile.device, deviceProfile.direction);
     if (params == nullptr) {
         LOG(WARNING) << __func__ << ": cannot read the parameters of " << deviceProfile;
         return picked;
@@ -564,15 +565,16 @@ struct pcm_config pickCaptureConfig(const DeviceProfile& deviceProfile,
     picked.channels = clampToRange(wanted.channels, pcm_params_get_min(params, PCM_PARAM_CHANNELS),
                                    pcm_params_get_max(params, PCM_PARAM_CHANNELS));
     if (!pcm_params_format_test(params, wanted.format)) {
-        for (const auto format : getCaptureFormatPreference()) {
+        for (const auto format : getHwFormatPreference()) {
             if (!pcm_params_format_test(params, format)) continue;
             picked.format = format;
             break;
         }
     }
-    LOG(INFO) << __func__ << ": " << deviceProfile << " wanted format " << wanted.format
-              << " channels " << wanted.channels << ", opens format " << picked.format
-              << " channels " << picked.channels << " (PCM takes channels "
+    LOG(INFO) << __func__ << ": " << deviceProfile
+              << (deviceProfile.direction == PCM_IN ? " capture" : " playback") << " wanted format "
+              << wanted.format << " channels " << wanted.channels << ", opens format "
+              << picked.format << " channels " << picked.channels << " (PCM takes channels "
               << pcm_params_get_min(params, PCM_PARAM_CHANNELS) << "-"
               << pcm_params_get_max(params, PCM_PARAM_CHANNELS) << ", rate "
               << pcm_params_get_min(params, PCM_PARAM_RATE) << "-"
@@ -581,8 +583,8 @@ struct pcm_config pickCaptureConfig(const DeviceProfile& deviceProfile,
     return picked;
 }
 
-bool convertCapture(const void* src, enum pcm_format srcFormat, unsigned int srcChannels, void* dst,
-                    enum pcm_format dstFormat, unsigned int dstChannels, size_t frames) {
+bool convertPcm(const void* src, enum pcm_format srcFormat, unsigned int srcChannels, void* dst,
+                enum pcm_format dstFormat, unsigned int dstChannels, size_t frames) {
     const auto& codecs = getSampleCodecs();
     const auto srcCodec = codecs.find(srcFormat);
     const auto dstCodec = codecs.find(dstFormat);
@@ -600,8 +602,9 @@ bool convertCapture(const void* src, enum pcm_format srcFormat, unsigned int src
         for (unsigned int c = 0; c < srcChannels; ++c) {
             samples[c] = srcCodec->second.read(in + frame * inFrameBytes + c * srcCodec->second.bytes);
         }
-        // Mono is the mean of the first two microphones; otherwise the first channels are kept and
-        // a missing one repeats the last.
+        // Mono is the mean of the first two channels (microphones, or left and right); otherwise
+        // the first channels are kept and a missing one repeats the last (mono plays on both
+        // speakers).
         const int32_t mono =
                 static_cast<int32_t>((static_cast<int64_t>(samples[0]) +
                                       samples[std::min(1u, srcChannels - 1)]) /
