@@ -89,6 +89,9 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
         // the card has room, which paces the stream. The pipe and its thread added a buffer of
         // delay and, when full, dropped frames (#167).
         mAlsaDeviceProxies = std::move(alsaDeviceProxies);
+        // A PCM that takes another format than the stream's (the Steam Deck's headphones take S32
+        // only, #434) gets the data converted in transfer(): one buffer, for the largest write.
+        mHwBuffer.assign(isHwConversionNeeded() ? mBufferSizeFrames * getHwFrameSizeBytes() : 0, 0);
         return ::android::OK;
     }
     for (size_t i = 0; i < alsaDeviceProxies.size(); ++i) {
@@ -157,9 +160,26 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
         maxLatency = proxy_get_latency(mAlsaDeviceProxies[i].get());
     } else {
         alsa::applyGain(buffer, mGain, bytesToTransfer, mConfig.value().format, mConfig->channels);
+        // The PCM is written in its own format: same frames, other bytes. The positions count
+        // frames, so they need no correction.
+        const void* hwData = buffer;
+        size_t hwBytes = bytesToTransfer;
+        if (isHwConversionNeeded()) {
+            hwBytes = frameCount * getHwFrameSizeBytes();
+            if (mHwBuffer.size() < hwBytes) mHwBuffer.resize(hwBytes);
+            if (!alsa::convertPcm(buffer, mConfig->format, mConfig->channels, mHwBuffer.data(),
+                                  mHwConfig->format, mHwConfig->channels, frameCount)) {
+                LOG(WARNING) << __func__ << ": cannot convert format " << mConfig->format
+                             << " channels " << mConfig->channels << " to format "
+                             << mHwConfig->format << " channels " << mHwConfig->channels
+                             << ", writing silence";
+                memset(mHwBuffer.data(), 0, hwBytes);
+            }
+            hwData = mHwBuffer.data();
+        }
         for (size_t i = 0; i < mAlsaDeviceProxies.size(); ++i) {
-            if (int ret = proxy_write_with_retries(mAlsaDeviceProxies[i].get(), buffer,
-                                                   bytesToTransfer, mReadWriteRetries);
+            if (int ret = proxy_write_with_retries(mAlsaDeviceProxies[i].get(), hwData, hwBytes,
+                                                   mReadWriteRetries);
                 ret != 0) {
                 LOG(WARNING) << __func__ << ": write failed for device " << i << ": " << ret;
                 // A card that refuses the data no longer paces the stream: wait a buffer's time.
@@ -194,19 +214,16 @@ void StreamAlsaMonoPipe::inputIoThread(size_t idx) {
     const size_t bufferSize = readFrames * mFrameSizeBytes;
     std::vector<char> buffer(bufferSize);
     // A PCM opened with a format or channel count other than the stream's is read as is and converted.
-    const bool convert = mHwConfig.has_value() && (mHwConfig->format != mConfig->format ||
-                                                   mHwConfig->channels != mConfig->channels);
-    std::vector<char> hwBuffer(
-            convert ? readFrames * pcm_format_to_bits(mHwConfig->format) / 8 * mHwConfig->channels
-                    : 0);
+    const bool convert = isHwConversionNeeded();
+    std::vector<char> hwBuffer(convert ? readFrames * getHwFrameSizeBytes() : 0);
     while (mIoThreadIsRunning) {
         char* target = convert ? hwBuffer.data() : buffer.data();
         const size_t targetSize = convert ? hwBuffer.size() : bufferSize;
         int ret = proxy_read_with_retries(mAlsaDeviceProxies[idx].get(), target, targetSize,
                                           mReadWriteRetries);
         if (ret == 0 && convert) {
-            alsa::convertCapture(hwBuffer.data(), mHwConfig->format, mHwConfig->channels,
-                                 buffer.data(), mConfig->format, mConfig->channels, readFrames);
+            alsa::convertPcm(hwBuffer.data(), mHwConfig->format, mHwConfig->channels, buffer.data(),
+                             mConfig->format, mConfig->channels, readFrames);
         }
         if (ret == 0) {
             size_t bufferFramesWritten = 0;

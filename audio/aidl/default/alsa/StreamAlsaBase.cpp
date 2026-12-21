@@ -104,7 +104,17 @@ ndk::ScopedAStatus StreamAlsaBase::setGain(float gain) {
     return ndk::ScopedAStatus::ok();
 }
 
+bool StreamAlsaBase::isHwConversionNeeded() const {
+    return mHwConfig.has_value() &&
+           (mHwConfig->format != mConfig->format || mHwConfig->channels != mConfig->channels);
+}
+
+size_t StreamAlsaBase::getHwFrameSizeBytes() const {
+    return pcm_format_to_bits(mHwConfig->format) / 8 * mHwConfig->channels;
+}
+
 ::android::status_t StreamAlsaBase::openDeviceProxies(std::vector<alsa::DeviceProxy>* proxies) {
+    mHwConfig.reset();
     for (const auto& device : getDeviceProfiles()) {
         if ((device.direction == PCM_OUT && mIsInput) ||
             (device.direction == PCM_IN && !mIsInput)) {
@@ -119,11 +129,10 @@ ndk::ScopedAStatus StreamAlsaBase::setGain(float gain) {
                     device, const_cast<struct pcm_config*>(&mConfig.value()),
                     true /*require_exact_match*/);
         } else {
-            struct pcm_config config = mConfig.value();
-            if (mIsInput) {
-                config = alsa::pickCaptureConfig(device, config);
-                mHwConfig = config;
-            }
+            // A built-in PCM can refuse the stream's format (EINVAL on hw_params): open it with one
+            // it takes and convert, for playback as for capture (#197, #434).
+            struct pcm_config config = alsa::pickHwConfig(device, mConfig.value());
+            mHwConfig = config;
             proxy = alsa::openProxyForAttachedDevice(device, &config, mBufferSizeFrames);
         }
         if (proxy.get() == nullptr) {

@@ -60,6 +60,9 @@ class StreamAlsaMonoPipe : public StreamAlsaBase {
     std::vector<::android::sp<::android::MonoPipeReader>> mSources;
     std::vector<std::thread> mIoThreads;
     std::atomic<bool> mIoThreadIsRunning = false;  // used by all threads
+    // Playback converted to the format and channel count the PCM takes, when they differ from the
+    // stream's. Sized once in start() for a whole HAL buffer; only used on the stream's worker.
+    std::vector<char> mHwBuffer;
 };
 
 }  // namespace aidl::android::hardware::audio::core

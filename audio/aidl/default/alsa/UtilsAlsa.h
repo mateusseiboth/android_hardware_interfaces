@@ -84,15 +84,16 @@ DeviceProxy openProxyForExternalDevice(const DeviceProfile& deviceProfile,
 DeviceProxy readAlsaDeviceInfo(const DeviceProfile& deviceProfile);
 void resetTransferredFrames(DeviceProxy& proxy, uint64_t frames);
 
-// The configuration to open a built-in capture PCM with: the wanted one when the PCM accepts it,
-// otherwise the closest the PCM supports (a SoundWire or SOF DMIC PCM often takes S32_LE only, with 2
-// or 4 channels). The sample rate is never changed, nothing here resamples.
-struct pcm_config pickCaptureConfig(const DeviceProfile& deviceProfile,
-                                    const struct pcm_config& wanted);
-// Converts `frames` frames of a capture PCM's format and channel count to the stream's.
+// The configuration to open a built-in PCM with, in the profile's direction: the wanted one when
+// the PCM accepts it, otherwise the closest the PCM supports (a SoundWire or SOF DMIC PCM often
+// takes S32_LE only, with 2 or 4 channels; the Steam Deck's NAU8821 playback PCM takes S32_LE
+// only). The sample rate is never changed, nothing here resamples.
+struct pcm_config pickHwConfig(const DeviceProfile& deviceProfile, const struct pcm_config& wanted);
+// Converts `frames` frames from one PCM format and channel count to another, for a capture PCM's
+// data going to the stream or the stream's data going to a playback PCM.
 // Returns false when one of the formats is not supported.
-bool convertCapture(const void* src, enum pcm_format srcFormat, unsigned int srcChannels, void* dst,
-                    enum pcm_format dstFormat, unsigned int dstChannels, size_t frames);
+bool convertPcm(const void* src, enum pcm_format srcFormat, unsigned int srcChannels, void* dst,
+                enum pcm_format dstFormat, unsigned int dstChannels, size_t frames);
 
 ::aidl::android::media::audio::common::AudioFormatDescription
 c2aidl_pcm_format_AudioFormatDescription(enum pcm_format legacy);
