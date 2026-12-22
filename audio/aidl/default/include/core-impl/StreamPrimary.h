@@ -69,6 +69,8 @@ class StreamPrimary : public StreamAlsaMonoPipe {
                               const ::aidl::android::media::audio::common::AudioDevice& device);
 
     bool isStubStreamOnWorker() const { return mCurrAlsaDeviceId == kStubDeviceId; }
+    // True when setConnectedDevices picked another PCM than the one the worker has open.
+    bool isDeviceChangedOnWorker();
 
     DriverStubImpl mStubDriver;
     mutable std::mutex mLock;

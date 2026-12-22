@@ -99,6 +99,13 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
 
 ::android::status_t StreamPrimary::transfer(void* buffer, size_t frameCount,
                                             size_t* actualFrameCount, int32_t* latencyMs) {
+    // A new device while the stream runs (headphones pulled out during playback, #434): the framework
+    // keeps the stream started and only calls setConnectedDevices, so start() never ran again and the
+    // old PCM went on playing into the unplugged jack until the stream was paused. Move to the new
+    // device's PCM here, on the worker thread that owns the ALSA stream; start() closes the old one.
+    if (isDeviceChangedOnWorker()) {
+        RETURN_STATUS_IF_ERROR(start());
+    }
     if (isStubStreamOnWorker()) {
         return mStubDriver.transfer(buffer, frameCount, actualFrameCount, latencyMs);
     }
@@ -147,6 +154,11 @@ std::vector<alsa::DeviceProfile> StreamPrimary::getDeviceProfiles() {
                                 .device = mCurrAlsaDeviceId.second,
                                 .direction = mIsInput ? PCM_IN : PCM_OUT,
                                 .isExternal = false}};
+}
+
+bool StreamPrimary::isDeviceChangedOnWorker() {
+    std::lock_guard l(mLock);
+    return mAlsaDeviceId != mCurrAlsaDeviceId;
 }
 
 bool StreamPrimary::isStubStream() {
