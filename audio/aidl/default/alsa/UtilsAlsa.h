@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -95,13 +96,27 @@ struct pcm_config pickHwConfig(const DeviceProfile& deviceProfile, const struct 
 // Returns false when one of the formats is not supported.
 bool convertPcm(const void* src, enum pcm_format srcFormat, unsigned int srcChannels, void* dst,
                 enum pcm_format dstFormat, unsigned int dstChannels, size_t frames);
-// Raises each channel's entry of `peaks` (one per channel, on the 32-bit scale) to the loudest
-// sample of that channel in `frames` frames of PCM data. Returns false when the format is not
-// supported or `peaks` does not have one entry per channel.
-bool updatePeaks(const void* src, enum pcm_format format, unsigned int channels, size_t frames,
-                 std::vector<int64_t>* peaks);
-// A peak of updatePeaks in dBFS, "silent" for digital silence (every sample zero).
-std::string peakToString(int64_t peak);
+// What a recording read from its PCM, per channel, on the 32-bit scale: the loudest sample, and
+// the sums that give the mean (a constant offset, which is heard as nothing) and the power around
+// the mean (the sound). The same sums are kept for the mean of the first two channels, which is
+// what a mono recording keeps: two channels in opposite phase cancel there (#514).
+struct CaptureLevels {
+    explicit CaptureLevels(unsigned int channels)
+        : peaks(channels, 0), sums(channels, 0.0), squares(channels, 0.0) {}
+    std::vector<int64_t> peaks;
+    std::vector<double> sums;
+    std::vector<double> squares;
+    double mixSum = 0.0;
+    double mixSquares = 0.0;
+    uint64_t frames = 0;
+};
+// Adds `frames` frames of PCM data with one channel per entry of `levels`. Returns false when the
+// format is not supported.
+bool updateCaptureLevels(const void* src, enum pcm_format format, size_t frames,
+                         CaptureLevels* levels);
+// The levels in dBFS: "<channel>=<peak>/<offset>/<sound>" for each channel, then the offset and
+// the sound of the mean of the first two channels. "silent" stands for a level of zero.
+std::string captureLevelsToString(const CaptureLevels& levels);
 
 ::aidl::android::media::audio::common::AudioFormatDescription
 c2aidl_pcm_format_AudioFormatDescription(enum pcm_format legacy);

@@ -618,29 +618,60 @@ bool convertPcm(const void* src, enum pcm_format srcFormat, unsigned int srcChan
     return true;
 }
 
-bool updatePeaks(const void* src, enum pcm_format format, unsigned int channels, size_t frames,
-                 std::vector<int64_t>* peaks) {
+bool updateCaptureLevels(const void* src, enum pcm_format format, size_t frames,
+                         CaptureLevels* levels) {
     const auto& codecs = getSampleCodecs();
     const auto codec = codecs.find(format);
-    if (codec == codecs.end() || channels == 0 || peaks == nullptr ||
-        peaks->size() != channels) {
+    if (codec == codecs.end() || levels == nullptr || levels->peaks.empty()) {
         return false;
     }
     const auto* in = static_cast<const uint8_t*>(src);
+    const size_t channels = levels->peaks.size();
     const size_t sampleBytes = codec->second.bytes;
     for (size_t frame = 0; frame < frames; ++frame) {
-        for (unsigned int c = 0; c < channels; ++c) {
+        double mix = 0.0;
+        for (size_t c = 0; c < channels; ++c) {
             const int64_t sample = codec->second.read(in + (frame * channels + c) * sampleBytes);
-            (*peaks)[c] = std::max((*peaks)[c], sample < 0 ? -sample : sample);
+            levels->peaks[c] = std::max(levels->peaks[c], sample < 0 ? -sample : sample);
+            levels->sums[c] += static_cast<double>(sample);
+            levels->squares[c] += static_cast<double>(sample) * static_cast<double>(sample);
+            mix += c < 2 ? static_cast<double>(sample) : 0.0;
         }
+        mix /= static_cast<double>(std::min<size_t>(channels, 2));
+        levels->mixSum += mix;
+        levels->mixSquares += mix * mix;
     }
+    levels->frames += frames;
     return true;
 }
 
-std::string peakToString(int64_t peak) {
-    if (peak <= 0) return "silent";
-    const double dbfs = 20.0 * std::log10(static_cast<double>(peak) / kInt32Scale);
-    return std::to_string(static_cast<int>(std::lround(dbfs))) + " dBFS";
+namespace {
+
+std::string toDbfs(double amplitude) {
+    if (amplitude < 1.0) return "silent";
+    return std::to_string(static_cast<int>(std::lround(20.0 * std::log10(amplitude / kInt32Scale))));
+}
+
+// The offset (the mean) and the sound (the deviation around the mean) of a channel's sums.
+std::string offsetAndSound(double sum, double squares, uint64_t frames) {
+    const double count = static_cast<double>(frames);
+    const double mean = sum / count;
+    const double variance = std::max(squares / count - mean * mean, 0.0);
+    return toDbfs(std::fabs(mean)) + "/" + toDbfs(std::sqrt(variance));
+}
+
+}  // namespace
+
+std::string captureLevelsToString(const CaptureLevels& levels) {
+    if (levels.frames == 0) return "no frames";
+    std::string text;
+    for (size_t c = 0; c < levels.peaks.size(); ++c) {
+        text += " " + std::to_string(c) + "=" +
+                toDbfs(static_cast<double>(levels.peaks[c])) + "/" +
+                offsetAndSound(levels.sums[c], levels.squares[c], levels.frames);
+    }
+    return text + ", mean of channels 0 and 1 offset/sound " +
+           offsetAndSound(levels.mixSum, levels.mixSquares, levels.frames);
 }
 
 pcm_format aidl2c_AudioFormatDescription_pcm_format(const AudioFormatDescription& aidl) {
