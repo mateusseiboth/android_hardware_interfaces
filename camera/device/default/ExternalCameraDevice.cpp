@@ -750,32 +750,18 @@ status_t ExternalCameraDevice::initOutputCharsKeysByFormat(
     std::vector<int64_t> minFrameDurations;
     std::vector<int64_t> stallDurations;
 
-    for (const auto& supportedFormat : mSupportedFormats) {
-        if (supportedFormat.fourcc != fourcc) {
-            // Skip 4CCs not meant for the halFormats
-            continue;
-        }
+    auto addSize = [&](int32_t width, int32_t height, int64_t minFrameDuration) {
         for (const auto& format : halFormats) {
             streamConfigurations.push_back(format);
-            streamConfigurations.push_back(supportedFormat.width);
-            streamConfigurations.push_back(supportedFormat.height);
+            streamConfigurations.push_back(width);
+            streamConfigurations.push_back(height);
             streamConfigurations.push_back(streamConfigTag);
-        }
-
-        int64_t minFrameDuration = std::numeric_limits<int64_t>::max();
-        for (const auto& fr : supportedFormat.frameRates) {
-            // 1000000000LL < (2^32 - 1) and
-            // fr.durationNumerator is uint32_t, so no overflow here
-            int64_t frameDuration = 1000000000LL * fr.durationNumerator / fr.durationDenominator;
-            if (frameDuration < minFrameDuration) {
-                minFrameDuration = frameDuration;
-            }
         }
 
         for (const auto& format : halFormats) {
             minFrameDurations.push_back(format);
-            minFrameDurations.push_back(supportedFormat.width);
-            minFrameDurations.push_back(supportedFormat.height);
+            minFrameDurations.push_back(width);
+            minFrameDurations.push_back(height);
             minFrameDurations.push_back(minFrameDuration);
         }
 
@@ -786,9 +772,40 @@ status_t ExternalCameraDevice::initOutputCharsKeysByFormat(
             const int64_t NS_TO_SECOND = 1E9;
             int64_t stall_duration = (format == HAL_PIXEL_FORMAT_BLOB) ? NS_TO_SECOND : 0;
             stallDurations.push_back(format);
-            stallDurations.push_back(supportedFormat.width);
-            stallDurations.push_back(supportedFormat.height);
+            stallDurations.push_back(width);
+            stallDurations.push_back(height);
             stallDurations.push_back(stall_duration);
+        }
+    };
+
+    auto getMinFrameDuration = [](const SupportedV4L2Format& supportedFormat) {
+        int64_t minFrameDuration = std::numeric_limits<int64_t>::max();
+        for (const auto& fr : supportedFormat.frameRates) {
+            // 1000000000LL < (2^32 - 1) and
+            // fr.durationNumerator is uint32_t, so no overflow here
+            int64_t frameDuration = 1000000000LL * fr.durationNumerator / fr.durationDenominator;
+            if (frameDuration < minFrameDuration) {
+                minFrameDuration = frameDuration;
+            }
+        }
+        return minFrameDuration;
+    };
+
+    for (const auto& supportedFormat : mSupportedFormats) {
+        if (supportedFormat.fourcc != fourcc) {
+            // Skip 4CCs not meant for the halFormats
+            continue;
+        }
+        addSize(supportedFormat.width, supportedFormat.height, getMinFrameDuration(supportedFormat));
+    }
+
+    // The sizes the session crops and scales from a larger format, at that format's frame rate:
+    // without them a recording profile's 640x480 on a 16:9-only webcam failed to configure (#548).
+    for (const auto& size : kScaledSizes) {
+        const SupportedV4L2Format* source =
+                findScaledSource(size.width, size.height, mSupportedFormats);
+        if (source != nullptr && source->fourcc == fourcc) {
+            addSize(size.width, size.height, getMinFrameDuration(*source));
         }
     }
 

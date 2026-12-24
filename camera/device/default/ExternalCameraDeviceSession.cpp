@@ -1389,6 +1389,13 @@ bool ExternalCameraDeviceSession::isSupported(
             return true;
         }
     }
+    // A size the camera lists without streaming it: the output thread crops and scales it from the
+    // V4L2 format configureStreams picks, as it does for any stream smaller than that format.
+    if (fmt != PixelFormat::Y16 && findScaledSource(static_cast<int32_t>(width),
+                                                    static_cast<int32_t>(height),
+                                                    supportedFormats) != nullptr) {
+        return true;
+    }
     ALOGI("%s: resolution %dx%d is not supported", __FUNCTION__, width, height);
     return false;
 }

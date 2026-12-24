@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cmath>
+#include <iterator>
 
 #define HAVE_JPEG  // required for libyuv.h to export MJPEG decode APIs
 #include <libyuv.h>
@@ -236,6 +237,29 @@ namespace implementation {
 
 double SupportedV4L2Format::FrameRate::getFramesPerSecond() const {
     return static_cast<double>(durationDenominator) / durationNumerator;
+}
+
+const SupportedV4L2Format* findScaledSource(int32_t width, int32_t height,
+                                            const std::vector<SupportedV4L2Format>& formats) {
+    auto isScaledSize = [&](const auto& size) { return size.width == width && size.height == height; };
+    if (std::none_of(std::begin(kScaledSizes), std::end(kScaledSizes), isScaledSize)) {
+        return nullptr;
+    }
+    auto isColor = [](const SupportedV4L2Format& fmt) {
+        return fmt.fourcc == V4L2_PIX_FMT_MJPEG || fmt.fourcc == V4L2_PIX_FMT_YUYV;
+    };
+    auto isStreamed = [&](const SupportedV4L2Format& fmt) {
+        return isColor(fmt) && fmt.width == width && fmt.height == height;
+    };
+    if (std::any_of(formats.begin(), formats.end(), isStreamed)) {
+        return nullptr;
+    }
+    // formats is sorted by width, then height: the first one that covers the size is the smallest.
+    auto covers = [&](const SupportedV4L2Format& fmt) {
+        return isColor(fmt) && fmt.width >= width && fmt.height >= height;
+    };
+    auto source = std::find_if(formats.begin(), formats.end(), covers);
+    return source == formats.end() ? nullptr : &*source;
 }
 
 Frame::Frame(uint32_t width, uint32_t height, uint32_t fourcc)

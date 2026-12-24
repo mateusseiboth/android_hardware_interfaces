@@ -199,6 +199,21 @@ const float kMinAspectRatio = 1.f;
 
 bool isAspectRatioClose(float ar1, float ar2);
 
+// Output sizes a webcam offers even when it does not stream them, cropped and scaled from a larger
+// format: the 480p recording profile and CameraX ask for them, and a webcam with only 16:9 sizes has
+// neither (#548: 848x480, 960x540 and 1280x720).
+struct ScaledSize {
+    int32_t width;
+    int32_t height;
+};
+inline constexpr ScaledSize kScaledSizes[] = {{640, 480}, {320, 240}};
+
+// The color format the frames of one of kScaledSizes are cropped and scaled from: the first
+// (smallest) MJPEG or YUYV format at least as wide and as high, or nullptr. A size the webcam streams,
+// or one not in kScaledSizes, has no source.
+const SupportedV4L2Format* findScaledSource(int32_t width, int32_t height,
+                                            const std::vector<SupportedV4L2Format>& formats);
+
 struct HalStreamBuffer {
     int32_t streamId;
     int64_t bufferId;
