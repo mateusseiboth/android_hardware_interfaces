@@ -15,6 +15,7 @@
  */
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <map>
 #include <set>
@@ -615,6 +616,31 @@ bool convertPcm(const void* src, enum pcm_format srcFormat, unsigned int srcChan
         }
     }
     return true;
+}
+
+bool updatePeaks(const void* src, enum pcm_format format, unsigned int channels, size_t frames,
+                 std::vector<int64_t>* peaks) {
+    const auto& codecs = getSampleCodecs();
+    const auto codec = codecs.find(format);
+    if (codec == codecs.end() || channels == 0 || peaks == nullptr ||
+        peaks->size() != channels) {
+        return false;
+    }
+    const auto* in = static_cast<const uint8_t*>(src);
+    const size_t sampleBytes = codec->second.bytes;
+    for (size_t frame = 0; frame < frames; ++frame) {
+        for (unsigned int c = 0; c < channels; ++c) {
+            const int64_t sample = codec->second.read(in + (frame * channels + c) * sampleBytes);
+            (*peaks)[c] = std::max((*peaks)[c], sample < 0 ? -sample : sample);
+        }
+    }
+    return true;
+}
+
+std::string peakToString(int64_t peak) {
+    if (peak <= 0) return "silent";
+    const double dbfs = 20.0 * std::log10(static_cast<double>(peak) / kInt32Scale);
+    return std::to_string(static_cast<int>(std::lround(dbfs))) + " dBFS";
 }
 
 pcm_format aidl2c_AudioFormatDescription_pcm_format(const AudioFormatDescription& aidl) {

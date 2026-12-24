@@ -20,6 +20,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include <aidl/android/media/audio/common/AudioChannelLayout.h>
@@ -94,6 +95,13 @@ struct pcm_config pickHwConfig(const DeviceProfile& deviceProfile, const struct 
 // Returns false when one of the formats is not supported.
 bool convertPcm(const void* src, enum pcm_format srcFormat, unsigned int srcChannels, void* dst,
                 enum pcm_format dstFormat, unsigned int dstChannels, size_t frames);
+// Raises each channel's entry of `peaks` (one per channel, on the 32-bit scale) to the loudest
+// sample of that channel in `frames` frames of PCM data. Returns false when the format is not
+// supported or `peaks` does not have one entry per channel.
+bool updatePeaks(const void* src, enum pcm_format format, unsigned int channels, size_t frames,
+                 std::vector<int64_t>* peaks);
+// A peak of updatePeaks in dBFS, "silent" for digital silence (every sample zero).
+std::string peakToString(int64_t peak);
 
 ::aidl::android::media::audio::common::AudioFormatDescription
 c2aidl_pcm_format_AudioFormatDescription(enum pcm_format legacy);

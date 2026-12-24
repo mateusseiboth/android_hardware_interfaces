@@ -28,6 +28,41 @@ using aidl::android::hardware::audio::common::getChannelCount;
 
 namespace aidl::android::hardware::audio::core {
 
+namespace {
+
+// What a recording read from its PCM, logged when its capture thread ends: the loudest sample of
+// each channel the PCM delivers, before they are reduced to the stream's channels. When a built-in
+// microphone records nothing, the log tells digital silence from a low level, and shows a
+// microphone whose sound comes on channels the stream does not keep (a 4-channel DMIC PCM, #514).
+class CapturePeaks {
+  public:
+    CapturePeaks(size_t idx, enum pcm_format format, unsigned int channels)
+        : mIdx(idx), mFormat(format), mPeaks(channels, 0) {}
+    ~CapturePeaks() {
+        if (mFrames == 0) return;
+        std::string peaks;
+        for (size_t c = 0; c < mPeaks.size(); ++c) {
+            peaks += " " + std::to_string(c) + "=" + alsa::peakToString(mPeaks[c]);
+        }
+        LOG(INFO) << "inputIoThread[" << mIdx << "]: " << mFrames
+                  << " frames read, loudest sample per PCM channel:" << peaks;
+    }
+    void add(const void* data, size_t frames) {
+        if (alsa::updatePeaks(data, mFormat, static_cast<unsigned int>(mPeaks.size()), frames,
+                              &mPeaks)) {
+            mFrames += frames;
+        }
+    }
+
+  private:
+    const size_t mIdx;
+    const enum pcm_format mFormat;
+    std::vector<int64_t> mPeaks;
+    uint64_t mFrames = 0;
+};
+
+}  // namespace
+
 StreamAlsaMonoPipe::StreamAlsaMonoPipe(StreamContext* context, const Metadata& metadata,
                                        int readWriteRetries)
     : StreamAlsaBase(context, metadata, readWriteRetries) {}
@@ -216,11 +251,14 @@ void StreamAlsaMonoPipe::inputIoThread(size_t idx) {
     // A PCM opened with a format or channel count other than the stream's is read as is and converted.
     const bool convert = isHwConversionNeeded();
     std::vector<char> hwBuffer(convert ? readFrames * getHwFrameSizeBytes() : 0);
+    CapturePeaks peaks(idx, convert ? mHwConfig->format : mConfig->format,
+                       convert ? mHwConfig->channels : mConfig->channels);
     while (mIoThreadIsRunning) {
         char* target = convert ? hwBuffer.data() : buffer.data();
         const size_t targetSize = convert ? hwBuffer.size() : bufferSize;
         int ret = proxy_read_with_retries(mAlsaDeviceProxies[idx].get(), target, targetSize,
                                           mReadWriteRetries);
+        if (ret == 0) peaks.add(target, readFrames);
         if (ret == 0 && convert) {
             alsa::convertPcm(hwBuffer.data(), mHwConfig->format, mHwConfig->channels, buffer.data(),
                              mConfig->format, mConfig->channels, readFrames);
