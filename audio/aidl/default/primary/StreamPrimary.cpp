@@ -16,7 +16,9 @@
 
 #define LOG_TAG "AHAL_StreamPrimary"
 
+#include <algorithm>
 #include <cstdio>
+#include <vector>
 
 #include <Log.h>
 #include <android-base/parseint.h>
@@ -38,6 +40,49 @@ using aidl::android::media::audio::common::MicrophoneInfo;
 using android::base::GetBoolProperty;
 
 namespace aidl::android::hardware::audio::core {
+
+namespace {
+
+// A device whose PCM is not the card's device 0, which a stream opens by default: the device's init
+// script (pc-audio.sh) names its PCM in a property, as "CARD_<n>_DEV_<m>", read each time a stream
+// opens or starts.
+struct PcmProperty {
+    AudioDeviceDescription device;
+    const char* property;
+};
+
+const std::vector<PcmProperty>& getPcmProperties() {
+    static const std::vector<PcmProperty> kPcmProperties = {
+            // The built-in microphone of a PC is not on the first capture PCM (the headset's).
+            {{.type = AudioDeviceType::IN_MICROPHONE, .connection = {}}, "vendor.audio.mic.alsa"},
+            // On a SoundWire card (SOF) the speakers are not on the first playback PCM (the headset
+            // jack's).
+            {{.type = AudioDeviceType::OUT_SPEAKER, .connection = {}}, "vendor.audio.speaker.alsa"},
+            // On a Chromebook's SOF card the headset jack is a PCM of its own after the speakers'
+            // (#555: "Headset", device 1 of a sof-glkda7219max), and headphones played on the
+            // speakers. A SoundWire card records the headset microphone on "Jack In", device 1.
+            {{.type = AudioDeviceType::OUT_HEADSET,
+              .connection = AudioDeviceDescription::CONNECTION_ANALOG},
+             "vendor.audio.headset.alsa"},
+            {{.type = AudioDeviceType::OUT_HEADPHONE,
+              .connection = AudioDeviceDescription::CONNECTION_ANALOG},
+             "vendor.audio.headset.alsa"},
+            {{.type = AudioDeviceType::IN_HEADSET,
+              .connection = AudioDeviceDescription::CONNECTION_ANALOG},
+             "vendor.audio.headset_mic.alsa"},
+    };
+    return kPcmProperties;
+}
+
+// The property that names the PCM of `device`, or nullptr when the device is on device 0.
+const char* findPcmProperty(const AudioDeviceDescription& device) {
+    const auto& properties = getPcmProperties();
+    const auto found = std::find_if(properties.begin(), properties.end(),
+                                    [&device](const auto& entry) { return entry.device == device; });
+    return found != properties.end() ? found->property : nullptr;
+}
+
+}  // namespace
 
 StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
     : StreamAlsaMonoPipe(context, metadata, 3 /*readWriteRetries*/),
@@ -176,17 +221,9 @@ StreamPrimary::AlsaDeviceId StreamPrimary::getCardAndDeviceId(
     if (devices[0].address.getTag() == AudioDeviceAddress::id) {
         deviceAddress = devices[0].address.get<AudioDeviceAddress::id>();
     }
-    if (deviceAddress.rfind("CARD_") == std::string::npos &&
-        devices[0].type.type == AudioDeviceType::IN_MICROPHONE) {
-        // The built-in microphone of a PC is not on the first capture PCM (the headset's): the
-        // device's init script names its PCM, as "CARD_<n>_DEV_<m>".
-        deviceAddress = ::android::base::GetProperty("vendor.audio.mic.alsa", "");
-    }
-    if (deviceAddress.rfind("CARD_") == std::string::npos &&
-        devices[0].type.type == AudioDeviceType::OUT_SPEAKER) {
-        // On a SoundWire card (SOF) the speakers are not on the first playback PCM (the headset
-        // jack's): the device's init script names theirs, as "CARD_<n>_DEV_<m>".
-        deviceAddress = ::android::base::GetProperty("vendor.audio.speaker.alsa", "");
+    if (const char* property = findPcmProperty(devices[0].type);
+        property != nullptr && deviceAddress.rfind("CARD_") == std::string::npos) {
+        deviceAddress = ::android::base::GetProperty(property, "");
     }
     AlsaDeviceId cardAndDeviceId;
     if (const size_t suffixPos = deviceAddress.rfind("CARD_");
