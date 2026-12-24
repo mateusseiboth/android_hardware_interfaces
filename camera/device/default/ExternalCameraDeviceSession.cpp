@@ -1972,7 +1972,7 @@ int ExternalCameraDeviceSession::BufferRequestThread::requestBufferStart(
 
     {
         std::lock_guard<std::mutex> lk(mLock);
-        if (mRequestingBuffer) {
+        if (mRequestingBuffer || mIsServing) {
             ALOGE("%s: BufferRequestThread does not support more than one concurrent request!",
                   __FUNCTION__);
             return -1;
@@ -1980,6 +1980,7 @@ int ExternalCameraDeviceSession::BufferRequestThread::requestBufferStart(
 
         mBufferReqs = bufReqs;
         mRequestingBuffer = true;
+        mIsServing = true;
     }
     mRequestCond.notify_one();
     return 0;
@@ -1993,22 +1994,20 @@ int ExternalCameraDeviceSession::BufferRequestThread::waitForBufferRequestDone(
         return -1;
     }
 
-    if (mPendingReturnBufferReqs.empty()) {
-        std::chrono::milliseconds timeout = std::chrono::milliseconds(kReqProcTimeoutMs);
-        auto st = mRequestDoneCond.wait_for(lk, timeout);
-        if (st == std::cv_status::timeout) {
-            mRequestingBuffer = false;
-            ALOGE("%s: wait for buffer request finish timeout!", __FUNCTION__);
-            return -1;
-        }
-
-        if (mPendingReturnBufferReqs.empty()) {
-            mRequestingBuffer = false;
-            ALOGE("%s: cameraservice did not return any buffers!", __FUNCTION__);
-            return -1;
-        }
-    }
+    // Until this request's answer, not any wakeup: buffers left from an earlier request are
+    // never handed out for this one.
+    std::chrono::milliseconds timeout = std::chrono::milliseconds(kReqProcTimeoutMs);
+    bool isServed = mRequestDoneCond.wait_for(lk, timeout, [this] { return !mIsServing; });
     mRequestingBuffer = false;
+    if (!isServed) {
+        ALOGE("%s: wait for buffer request finish timeout!", __FUNCTION__);
+        return -1;
+    }
+
+    if (mPendingReturnBufferReqs.empty()) {
+        ALOGE("%s: cameraservice did not return any buffers!", __FUNCTION__);
+        return -1;
+    }
     *outBufReqs = std::move(mPendingReturnBufferReqs);
     mPendingReturnBufferReqs.clear();
     return 0;
@@ -2043,10 +2042,45 @@ void ExternalCameraDeviceSession::BufferRequestThread::waitForNextRequest() {
     }
 }
 
+// The request is over without buffers for the waiter.
+void ExternalCameraDeviceSession::BufferRequestThread::endRequestLocked() {
+    mBufferReqs.clear();
+    mIsServing = false;
+}
+
+// Buffers cameraservice handed over for a request the output thread no longer waits for: kept,
+// they stay in flight forever and cameraservice cannot drain the stream (waitUntilDrained times
+// out and the camera closes with an error).
+void ExternalCameraDeviceSession::BufferRequestThread::returnBuffers(
+        std::vector<HalStreamBuffer>& bufs) {
+    std::vector<StreamBuffer> returned;
+    for (auto& buf : bufs) {
+        if (buf.bufPtr == nullptr) {
+            continue;
+        }
+        sHandleImporter.closeFence(buf.acquireFence);
+        buf.acquireFence = -1;
+        StreamBuffer streamBuffer;
+        streamBuffer.streamId = buf.streamId;
+        streamBuffer.bufferId = buf.bufferId;
+        streamBuffer.status = BufferStatus::ERROR;
+        returned.push_back(std::move(streamBuffer));
+    }
+    if (returned.empty()) {
+        return;
+    }
+    ALOGW("%s: %zu buffers came after the request was given up, returned", __FUNCTION__,
+          returned.size());
+    mCallbacks->returnStreamBuffers(returned);
+}
+
 bool ExternalCameraDeviceSession::BufferRequestThread::threadLoop() {
     waitForNextRequest();
     if (exitPending()) {
-        mBufferReqs.clear();
+        {
+            std::lock_guard<std::mutex> lk(mLock);
+            endRequestLocked();
+        }
         mRequestDoneCond.notify_one();
         return false;
     }
@@ -2058,7 +2092,10 @@ bool ExternalCameraDeviceSession::BufferRequestThread::threadLoop() {
     if (!ret.isOk()) {
         ALOGE("%s: Transaction error: %d:%d", __FUNCTION__, ret.getExceptionCode(),
               ret.getServiceSpecificError());
-        mBufferReqs.clear();
+        {
+            std::lock_guard<std::mutex> lk(mLock);
+            endRequestLocked();
+        }
         mRequestDoneCond.notify_one();
         return false;
     }
@@ -2068,7 +2105,7 @@ bool ExternalCameraDeviceSession::BufferRequestThread::threadLoop() {
         if (bufRets.size() != mHalBufferReqs.size()) {
             ALOGE("%s: expect %zu buffer requests returned, only got %zu", __FUNCTION__,
                   mHalBufferReqs.size(), bufRets.size());
-            mBufferReqs.clear();
+            endRequestLocked();
             lk.unlock();
             mRequestDoneCond.notify_one();
             return false;
@@ -2077,7 +2114,7 @@ bool ExternalCameraDeviceSession::BufferRequestThread::threadLoop() {
         auto parent = mParent.lock();
         if (parent == nullptr) {
             ALOGE("%s: session has been disconnected!", __FUNCTION__);
-            mBufferReqs.clear();
+            endRequestLocked();
             lk.unlock();
             mRequestDoneCond.notify_one();
             return false;
@@ -2134,7 +2171,7 @@ bool ExternalCameraDeviceSession::BufferRequestThread::threadLoop() {
                     break;
             }
             if (hasError) {
-                mBufferReqs.clear();
+                endRequestLocked();
                 lk.unlock();
                 mRequestDoneCond.notify_one();
                 return true;
@@ -2142,14 +2179,25 @@ bool ExternalCameraDeviceSession::BufferRequestThread::threadLoop() {
         }
     } else {
         ALOGE("%s: requestStreamBuffers call failed!", __FUNCTION__);
-        mBufferReqs.clear();
+        endRequestLocked();
         lk.unlock();
+        mRequestDoneCond.notify_one();
+        return true;
+    }
+
+    if (!mRequestingBuffer) {
+        // The output thread gave up on this request: nobody takes these buffers.
+        std::vector<HalStreamBuffer> abandoned = std::move(mBufferReqs);
+        endRequestLocked();
+        lk.unlock();
+        returnBuffers(abandoned);
         mRequestDoneCond.notify_one();
         return true;
     }
 
     mPendingReturnBufferReqs = std::move(mBufferReqs);
     mBufferReqs.clear();
+    mIsServing = false;
 
     lk.unlock();
     mRequestDoneCond.notify_one();

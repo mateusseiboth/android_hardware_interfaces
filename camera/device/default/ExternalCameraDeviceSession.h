@@ -137,12 +137,17 @@ class ExternalCameraDeviceSession : public BnCameraDeviceSession, public OutputT
 
       private:
         void waitForNextRequest();
+        void endRequestLocked();
+        void returnBuffers(std::vector<HalStreamBuffer>& bufs);
 
         const std::weak_ptr<OutputThreadInterface> mParent;
         const std::shared_ptr<ICameraDeviceCallback> mCallbacks;
 
         std::mutex mLock;
         bool mRequestingBuffer = false;
+        // From requestBufferStart until this thread has cameraservice's answer, which may come
+        // after the output thread stopped waiting for it.
+        bool mIsServing = false;
 
         std::vector<HalStreamBuffer> mBufferReqs;
         std::vector<HalStreamBuffer> mPendingReturnBufferReqs;
@@ -150,10 +155,12 @@ class ExternalCameraDeviceSession : public BnCameraDeviceSession, public OutputT
         std::vector<BufferRequest> mHalBufferReqs;
 
         // request buffers takes much less time in steady state, but can take much longer
-        // when requesting 1st buffer from a stream.
-        // TODO: consider a separate timeout for new vs. steady state?
-        // TODO: or make sure framework is warming up the pipeline during configure new stream?
-        static const int kReqProcTimeoutMs = 132;
+        // when requesting 1st buffer from a stream: cameraservice waits up to 3 s for a buffer
+        // from the stream's consumer (Camera3Stream::kWaitForBufferDuration), and answers within
+        // that. The 132 ms this was ran out on the first preview buffer of a Braswell
+        // Chromebook's webcam (#548): the buffer came later, was kept by the HAL and never
+        // returned, and cameraservice could not drain the stream to configure the video one.
+        static const int kReqProcTimeoutMs = 3000;
 
         static const int kReqWaitTimeoutMs = 33;
         static const int kReqWaitTimesWarn = 90;   // 33ms * 90 ~= 3 sec
