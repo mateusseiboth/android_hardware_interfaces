@@ -645,6 +645,22 @@ bool updateCaptureLevels(const void* src, enum pcm_format format, size_t frames,
     return true;
 }
 
+PeakLimiter::PeakLimiter(unsigned int sampleRate)
+    : mRelease(1.0f - std::exp(-1.0f / (kReleaseSeconds * static_cast<float>(
+                                                std::max(sampleRate, 1u))))) {}
+
+void PeakLimiter::process(float* samples, size_t frames, unsigned int channels) {
+    for (size_t frame = 0; frame < frames; ++frame) {
+        float* sample = samples + frame * channels;
+        float peak = 0.0f;
+        for (unsigned int c = 0; c < channels; ++c) peak = std::max(peak, std::fabs(sample[c]));
+        const float needed = peak > kLimit ? kLimit / peak : 1.0f;
+        mGain = std::min(mGain + (1.0f - mGain) * mRelease, needed);
+        if (mGain >= 1.0f) continue;
+        for (unsigned int c = 0; c < channels; ++c) sample[c] *= mGain;
+    }
+}
+
 namespace {
 
 std::string toDbfs(double amplitude) {

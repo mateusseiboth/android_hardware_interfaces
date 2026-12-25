@@ -63,6 +63,8 @@ class StreamAlsaMonoPipe : public StreamAlsaBase {
     // Playback converted to the format and channel count the PCM takes, when they differ from the
     // stream's. Sized once in start() for a whole HAL buffer; only used on the stream's worker.
     std::vector<char> mHwBuffer;
+    // Keeps a float playback stream's mix under full scale before it goes to the PCM (#585).
+    alsa::PeakLimiter mLimiter{static_cast<unsigned int>(mSampleRate)};
 };
 
 }  // namespace aidl::android::hardware::audio::core

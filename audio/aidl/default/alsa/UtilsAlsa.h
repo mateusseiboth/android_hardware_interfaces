@@ -96,6 +96,25 @@ struct pcm_config pickHwConfig(const DeviceProfile& deviceProfile, const struct 
 // Returns false when one of the formats is not supported.
 bool convertPcm(const void* src, enum pcm_format srcFormat, unsigned int srcChannels, void* dst,
                 enum pcm_format dstFormat, unsigned int dstChannels, size_t frames);
+// A peak limiter for playback that arrives as float. AudioFlinger mixes every track of an output
+// and hands a float output its mix with up to +3 dB of headroom; the conversion to the PCM's
+// integer format then cut every sample above full scale. Two loud sounds at once (TalkBack's
+// speech over its earcons or a notification, #585) came out with crackling. The limiter lowers the
+// gain at once on a frame that would go over kLimit and brings it back over about 50 ms, so the
+// output never goes over kLimit and a mix that stays under it passes untouched.
+class PeakLimiter {
+  public:
+    explicit PeakLimiter(unsigned int sampleRate);
+    void reset() { mGain = 1.0f; }
+    // Limits `frames` interleaved frames of `channels` float samples in place.
+    void process(float* samples, size_t frames, unsigned int channels);
+
+  private:
+    static constexpr float kLimit = 0.98f;           // about -0.2 dBFS
+    static constexpr float kReleaseSeconds = 0.05f;  // time constant of the gain's return
+    const float mRelease;
+    float mGain = 1.0f;
+};
 // What a recording read from its PCM, per channel, on the 32-bit scale: the loudest sample, and
 // the sums that give the mean (a constant offset, which is heard as nothing) and the power around
 // the mean (the sound). The same sums are kept for the mean of the first two channels, which is
