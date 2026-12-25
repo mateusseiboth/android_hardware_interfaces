@@ -123,6 +123,7 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
         // A PCM that takes another format than the stream's (the Steam Deck's headphones take S32
         // only, #434) gets the data converted in transfer(): one buffer, for the largest write.
         mHwBuffer.assign(isHwConversionNeeded() ? mBufferSizeFrames * getHwFrameSizeBytes() : 0, 0);
+        mLimiter.reset();
         return ::android::OK;
     }
     for (size_t i = 0; i < alsaDeviceProxies.size(); ++i) {
@@ -191,6 +192,9 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
         maxLatency = proxy_get_latency(mAlsaDeviceProxies[i].get());
     } else {
         alsa::applyGain(buffer, mGain, bytesToTransfer, mConfig.value().format, mConfig->channels);
+        if (mConfig->format == PCM_FORMAT_FLOAT_LE) {
+            mLimiter.process(static_cast<float*>(buffer), frameCount, mConfig->channels);
+        }
         // The PCM is written in its own format: same frames, other bytes. The positions count
         // frames, so they need no correction.
         const void* hwData = buffer;
