@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <mutex>
 #include <vector>
 
@@ -23,6 +24,7 @@
 
 #include "DriverStubImpl.h"
 #include "StreamAlsaMonoPipe.h"
+#include "primary/BuiltInMicProcessor.h"
 #include "primary/PrimaryMixer.h"
 
 namespace aidl::android::hardware::audio::core {
@@ -45,6 +47,7 @@ class StreamPrimary : public StreamAlsaMonoPipe {
 
     // Overridden methods of 'StreamCommonImpl', called on a Binder thread.
     ndk::ScopedAStatus setConnectedDevices(const ConnectedDevices& devices) override;
+    ndk::ScopedAStatus updateMetadataCommon(const Metadata& metadata) override;
 
   protected:
     std::vector<alsa::DeviceProfile> getDeviceProfiles() override;
@@ -71,6 +74,11 @@ class StreamPrimary : public StreamAlsaMonoPipe {
     bool isStubStreamOnWorker() const { return mCurrAlsaDeviceId == kStubDeviceId; }
     // True when setConnectedDevices picked another PCM than the one the worker has open.
     bool isDeviceChangedOnWorker();
+    // The built-in microphone's processing (#514), on the worker thread: set up when its PCM opens,
+    // applied to each buffer read, ended (and logged) when the PCM closes.
+    void startMicProcessing(bool isBuiltInMic);
+    void processMic(void* buffer, size_t frames);
+    void stopMicProcessing();
 
     DriverStubImpl mStubDriver;
     mutable std::mutex mLock;
@@ -80,8 +88,17 @@ class StreamPrimary : public StreamAlsaMonoPipe {
     // after the stream was opened (a SoundWire card shows up late).
     ConnectedDevices mConnectedDevices GUARDED_BY(mLock);
 
+    // Whether a recording asked for the microphone's sound as it is (AUDIO_SOURCE_UNPROCESSED or
+    // VOICE_RECOGNITION), from the stream's metadata. Set on a Binder thread, read by the worker.
+    std::atomic<bool> mIsRawCaptureRequested = false;
+
     // Used by the worker thread only.
     AlsaDeviceId mCurrAlsaDeviceId = kStubDeviceId;
+    primary::BuiltInMicProcessor mMicProcessor;
+    // The open PCM is the built-in microphone's, in a format the processing takes.
+    bool mIsMicProcessing = false;
+    // The processing is set aside while a recording asks for raw sound.
+    bool mIsMicBypassed = false;
 };
 
 class StreamInPrimary final : public StreamIn, public StreamPrimary, public StreamInHwGainHelper {
