@@ -16,8 +16,12 @@
 
 #define LOG_TAG "AHAL_StreamPrimary"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <cstdio>
+#include <string>
+#include <variant>
 #include <vector>
 
 #include <Log.h>
@@ -36,6 +40,7 @@ using aidl::android::media::audio::common::AudioDeviceAddress;
 using aidl::android::media::audio::common::AudioDeviceDescription;
 using aidl::android::media::audio::common::AudioDeviceType;
 using aidl::android::media::audio::common::AudioOffloadInfo;
+using aidl::android::media::audio::common::AudioSource;
 using aidl::android::media::audio::common::MicrophoneInfo;
 using android::base::GetBoolProperty;
 
@@ -82,6 +87,37 @@ const char* findPcmProperty(const AudioDeviceDescription& device) {
     return found != properties.end() ? found->property : nullptr;
 }
 
+// The PC's own microphone: the built-in microphone port of the policy, which never stands for a
+// headset, USB or Bluetooth microphone (those have their own types, or their own modules).
+bool isBuiltInMicDevice(const std::vector<AudioDevice>& devices) {
+    if (devices.size() != 1) return false;
+    const AudioDeviceDescription& type = devices[0].type;
+    return type.connection.empty() && (type.type == AudioDeviceType::IN_MICROPHONE ||
+                                       type.type == AudioDeviceType::IN_MICROPHONE_BACK);
+}
+
+// A desktop with no microphone of its own gets a USB webcam's as its built-in one (#141:
+// pc-audio.sh names the USB card in vendor.audio.mic.alsa). That one is not processed.
+bool isUsbCard(int card) {
+    const std::string usbId = "/proc/asound/card" + std::to_string(card) + "/usbid";
+    return access(usbId.c_str(), F_OK) == 0;
+}
+
+// A recording that wants the microphone's sound as it is: an unprocessed one (measurement apps),
+// or voice recognition, which the CDD wants without automatic gain control or noise reduction.
+// A call (VOICE_COMMUNICATION) is processed: the effects configuration gives it only echo
+// cancellation and noise suppression, which run after the HAL, and no gain control of its own.
+// An app that adds the AutomaticGainControl effect gets at most 9 dB more on top.
+bool isRawCaptureRequested(const StreamCommonInterface::Metadata& metadata) {
+    const auto* sinkMetadata = std::get_if<SinkMetadata>(&metadata);
+    if (sinkMetadata == nullptr) return false;
+    return std::any_of(sinkMetadata->tracks.begin(), sinkMetadata->tracks.end(),
+                       [](const auto& track) {
+                           return track.source == AudioSource::UNPROCESSED ||
+                                  track.source == AudioSource::VOICE_RECOGNITION;
+                       });
+}
+
 }  // namespace
 
 StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
@@ -89,6 +125,7 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
       mIsAsynchronous(!!getContext().getAsyncCallback()),
       mStubDriver(getContext()) {
     context->startStreamDataProcessor();
+    mIsRawCaptureRequested = isRawCaptureRequested(metadata);
 }
 
 ::android::status_t StreamPrimary::init(DriverCallbackInterface* callback) {
@@ -112,11 +149,12 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
 }
 
 ::android::status_t StreamPrimary::standby() {
+    stopMicProcessing();
     return isStubStreamOnWorker() ? mStubDriver.standby() : StreamAlsaMonoPipe::standby();
 }
 
 ::android::status_t StreamPrimary::start() {
-    bool isStub = true, shutdownAlsaStream = false;
+    bool isStub = true, shutdownAlsaStream = false, isBuiltInMic = false;
     {
         std::lock_guard l(mLock);
         if (mAlsaDeviceId != kStubDeviceId) {
@@ -128,14 +166,19 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
         shutdownAlsaStream =
                 mCurrAlsaDeviceId != mAlsaDeviceId && mCurrAlsaDeviceId != kStubDeviceId;
         mCurrAlsaDeviceId = mAlsaDeviceId;
+        isBuiltInMic = mIsInput && isBuiltInMicDevice(mConnectedDevices);
     }
     if (shutdownAlsaStream) {
+        stopMicProcessing();
         StreamAlsaMonoPipe::shutdown();  // Close currently opened ALSA devices.
     }
     if (isStub) {
         return mStubDriver.start();
     }
+    // A resume after a pause keeps the PCM open, and the processing goes on where it was.
+    const bool isPcmOpening = mAlsaDeviceProxies.empty();
     RETURN_STATUS_IF_ERROR(StreamAlsaMonoPipe::start());
+    if (isPcmOpening) startMicProcessing(isBuiltInMic);
     mStartTimeNs = ::android::uptimeNanos();
     mFramesSinceStart = 0;
     mSkipNextTransfer = false;
@@ -158,7 +201,10 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
     // microphone's data. The pacing made for the emulator (b/302587331) slept to keep to real time
     // and, once a transfer ran late, skipped the next one: on real hardware that threw away a whole
     // buffer of the game's sound each time AudioFlinger was late, a crackle (#167).
-    return StreamAlsaMonoPipe::transfer(buffer, frameCount, actualFrameCount, latencyMs);
+    RETURN_STATUS_IF_ERROR(
+            StreamAlsaMonoPipe::transfer(buffer, frameCount, actualFrameCount, latencyMs));
+    if (mIsMicProcessing) processMic(buffer, *actualFrameCount);
+    return ::android::OK;
 }
 
 ::android::status_t StreamPrimary::refinePosition(StreamDescriptor::Position*) {
@@ -168,6 +214,7 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
 }
 
 void StreamPrimary::shutdown() {
+    stopMicProcessing();
     StreamAlsaMonoPipe::shutdown();
     mStubDriver.shutdown();
 }
@@ -192,6 +239,53 @@ ndk::ScopedAStatus StreamPrimary::setConnectedDevices(const ConnectedDevices& de
         }
     }
     return StreamAlsaMonoPipe::setConnectedDevices(devices);
+}
+
+ndk::ScopedAStatus StreamPrimary::updateMetadataCommon(const Metadata& metadata) {
+    if (auto status = StreamAlsaMonoPipe::updateMetadataCommon(metadata); !status.isOk()) {
+        return status;
+    }
+    mIsRawCaptureRequested = isRawCaptureRequested(metadata);
+    return ndk::ScopedAStatus::ok();
+}
+
+void StreamPrimary::startMicProcessing(bool isBuiltInMic) {
+    mIsMicProcessing = false;
+    if (!isBuiltInMic || !mConfig.has_value()) return;
+    if (const int card = mCurrAlsaDeviceId.first; isUsbCard(card)) {
+        LOG(INFO) << __func__ << ": the built-in microphone is USB card " << card
+                  << ", recorded as it is";
+        return;
+    }
+    if (!mMicProcessor.configure(mConfig->format, mConfig->channels, mSampleRate)) {
+        LOG(WARNING) << __func__
+                     << ": built-in microphone recorded as it is, no processing for format "
+                     << mConfig->format << " with " << mConfig->channels << " channels at "
+                     << mSampleRate << " Hz";
+        return;
+    }
+    mIsMicProcessing = true;
+    mIsMicBypassed = mIsRawCaptureRequested;
+    LOG(INFO) << __func__ << ": " << mMicProcessor.describe()
+              << (mIsMicBypassed ? "; set aside, the recording asks for raw sound" : "");
+}
+
+void StreamPrimary::processMic(void* buffer, size_t frames) {
+    if (const bool isRaw = mIsRawCaptureRequested; isRaw != mIsMicBypassed) {
+        mIsMicBypassed = isRaw;
+        LOG(INFO) << __func__ << ": built-in microphone processing "
+                  << (isRaw ? "set aside, a recording asks for raw sound" : "applied again");
+        if (!isRaw) mMicProcessor.restart();
+    }
+    if (mIsMicBypassed) return;
+    mMicProcessor.process(buffer, frames);
+    if (mMicProcessor.isReportDue()) LOG(INFO) << __func__ << ": " << mMicProcessor.report();
+}
+
+void StreamPrimary::stopMicProcessing() {
+    if (!mIsMicProcessing) return;
+    mIsMicProcessing = false;
+    LOG(INFO) << __func__ << ": " << mMicProcessor.finish();
 }
 
 std::vector<alsa::DeviceProfile> StreamPrimary::getDeviceProfiles() {
