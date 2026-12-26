@@ -317,6 +317,13 @@ void StreamAlsaMonoPipe::outputIoThread(size_t idx) {
 
 void StreamAlsaMonoPipe::teardownIo() {
     mIoThreadIsRunning = false;
+    if (!mIsInput) {
+        // What the limiter did while the stream played, when it had anything to do (#603).
+        if (const std::string report = mLimiter.report(); !report.empty()) {
+            LOG(INFO) << __func__ << ": " << report;
+        }
+        mLimiter.reset();
+    }
     if (mIsInput) {
         LOG(DEBUG) << __func__ << ": shutting down pipes";
         for (auto& sink : mSinks) {

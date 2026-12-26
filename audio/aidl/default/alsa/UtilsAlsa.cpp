@@ -656,9 +656,23 @@ void PeakLimiter::process(float* samples, size_t frames, unsigned int channels) 
         for (unsigned int c = 0; c < channels; ++c) peak = std::max(peak, std::fabs(sample[c]));
         const float needed = peak > kLimit ? kLimit / peak : 1.0f;
         mGain = std::min(mGain + (1.0f - mGain) * mRelease, needed);
+        mLoudest = std::max(mLoudest, peak);
+        if (peak > kLimit) ++mLimitedFrames;
         if (mGain >= 1.0f) continue;
+        mLowestGain = std::min(mLowestGain, mGain);
         for (unsigned int c = 0; c < channels; ++c) sample[c] *= mGain;
     }
+    mFrames += frames;
+}
+
+std::string PeakLimiter::report() const {
+    if (mLimitedFrames == 0) return "";
+    const auto db = [](float value) {
+        return std::to_string(std::lround(20.0 * std::log10(std::max(value, 1e-6f))));
+    };
+    return "limiter: " + std::to_string(mLimitedFrames) + " of " + std::to_string(mFrames) +
+           " frames over -0.2 dBFS, loudest " + db(mLoudest) + " dBFS, gain down to " +
+           db(mLowestGain) + " dB";
 }
 
 namespace {
