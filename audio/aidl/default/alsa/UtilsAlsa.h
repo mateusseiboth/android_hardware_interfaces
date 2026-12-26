@@ -102,18 +102,36 @@ bool convertPcm(const void* src, enum pcm_format srcFormat, unsigned int srcChan
 // speech over its earcons or a notification, #585) came out with crackling. The limiter lowers the
 // gain at once on a frame that would go over kLimit and brings it back over about 50 ms, so the
 // output never goes over kLimit and a mix that stays under it passes untouched.
+//
+// What it did is counted for the log, which the stream writes when it stops (#603: a rare crackle
+// with several sounds at once, and a log that could not tell whether the mix went over full scale):
+// the frames it lowered, the loudest frame it got and its lowest gain. AudioFlinger clamps a float
+// mix that went through an effect at 2.0, so a loudest frame of +6 dBFS says the mix was cut there,
+// before it reached the limiter.
 class PeakLimiter {
   public:
     explicit PeakLimiter(unsigned int sampleRate);
-    void reset() { mGain = 1.0f; }
+    void reset() {
+        mGain = 1.0f;
+        mLimitedFrames = 0;
+        mFrames = 0;
+        mLoudest = 0.0f;
+        mLowestGain = 1.0f;
+    }
     // Limits `frames` interleaved frames of `channels` float samples in place.
     void process(float* samples, size_t frames, unsigned int channels);
+    // What it did since the last reset, one line for the log; empty when no frame went over.
+    std::string report() const;
 
   private:
     static constexpr float kLimit = 0.98f;           // about -0.2 dBFS
     static constexpr float kReleaseSeconds = 0.05f;  // time constant of the gain's return
     const float mRelease;
     float mGain = 1.0f;
+    uint64_t mLimitedFrames = 0;
+    uint64_t mFrames = 0;
+    float mLoudest = 0.0f;
+    float mLowestGain = 1.0f;
 };
 // What a recording read from its PCM, per channel, on the 32-bit scale: the loudest sample, and
 // the sums that give the mean (a constant offset, which is heard as nothing) and the power around
