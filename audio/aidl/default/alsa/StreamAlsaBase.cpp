@@ -50,8 +50,9 @@ StreamAlsaBase::~StreamAlsaBase() {
 ::android::status_t StreamAlsaBase::drain(StreamDescriptor::DrainMode) {
     if (!mIsInput) {
         static constexpr float kMicrosPerSecond = MICROS_PER_SECOND;
+        // What the sound card still holds plays out: its whole buffer at the most.
         const size_t delayUs = static_cast<size_t>(
-                std::roundf(mBufferSizeFrames * kMicrosPerSecond / mSampleRate));
+                std::roundf(getPcmBufferFrames() * kMicrosPerSecond / mSampleRate));
         usleep(delayUs);
     }
     return ::android::OK;
@@ -104,6 +105,10 @@ ndk::ScopedAStatus StreamAlsaBase::setGain(float gain) {
     return ndk::ScopedAStatus::ok();
 }
 
+size_t StreamAlsaBase::getPcmBufferFrames() const {
+    return mIsInput ? mBufferSizeFrames : kOutputPcmBuffers * mBufferSizeFrames;
+}
+
 bool StreamAlsaBase::isHwConversionNeeded() const {
     return mHwConfig.has_value() &&
            (mHwConfig->format != mConfig->format || mHwConfig->channels != mConfig->channels);
@@ -133,7 +138,7 @@ size_t StreamAlsaBase::getHwFrameSizeBytes() const {
             // it takes and convert, for playback as for capture (#197, #434).
             struct pcm_config config = alsa::pickHwConfig(device, mConfig.value());
             mHwConfig = config;
-            proxy = alsa::openProxyForAttachedDevice(device, &config, mBufferSizeFrames);
+            proxy = alsa::openProxyForAttachedDevice(device, &config, getPcmBufferFrames());
         }
         if (proxy.get() == nullptr) {
             return ::android::NO_INIT;

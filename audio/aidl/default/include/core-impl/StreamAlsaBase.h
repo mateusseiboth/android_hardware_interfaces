@@ -61,6 +61,19 @@ class StreamAlsaBase : public StreamCommonImpl {
     bool isHwConversionNeeded() const;
     // The size of a frame as the opened PCM takes it, valid when 'isHwConversionNeeded'.
     size_t getHwFrameSizeBytes() const;
+    // The frames a built-in PCM's buffer holds: the stream's buffer for capture, and
+    // 'kOutputPcmBuffers' of them for playback.
+    size_t getPcmBufferFrames() const;
+
+    // A built-in playback PCM holds two of the stream's buffers. AudioFlinger writes one buffer
+    // (20 ms) at a time, and the write blocks until the PCM has room for it. When one of its
+    // tracks has nothing ready (speech at the end of a sentence, a game's sound starting late),
+    // AudioFlinger waits a whole buffer before it writes the mix, for that track to catch up. A PCM
+    // that held a single buffer ran dry during that wait and the sound card restarted, a click
+    // right after speech with other sounds playing (#603: one every few seconds in a game for the
+    // blind, on the speakers and the headphone jack alike). The second buffer outlasts the wait,
+    // for 20 ms more delay.
+    static constexpr size_t kOutputPcmBuffers = 2;
 
     const size_t mBufferSizeFrames;
     const size_t mFrameSizeBytes;
