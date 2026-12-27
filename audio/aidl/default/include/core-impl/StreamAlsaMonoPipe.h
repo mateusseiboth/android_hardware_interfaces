@@ -65,6 +65,8 @@ class StreamAlsaMonoPipe : public StreamAlsaBase {
     std::vector<char> mHwBuffer;
     // Keeps a float playback stream's mix under full scale before it goes to the PCM (#585).
     alsa::PeakLimiter mLimiter{static_cast<unsigned int>(mSampleRate)};
+    // What the playback PCM went through, logged when the stream stops (#603).
+    alsa::PlaybackWatch mWatch;
 };
 
 }  // namespace aidl::android::hardware::audio::core

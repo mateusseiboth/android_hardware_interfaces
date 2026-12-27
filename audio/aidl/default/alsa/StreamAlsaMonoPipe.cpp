@@ -18,7 +18,9 @@
 #include <Log.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
+#include <optional>
 
 #include <media/AidlConversionCppNdk.h>
 
@@ -106,6 +108,7 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
 ::android::status_t StreamAlsaMonoPipe::start() {
     if (!mAlsaDeviceProxies.empty()) {
         // This is a resume after a pause.
+        if (!mIsInput) mWatch.resume();
         return ::android::OK;
     }
     decltype(mAlsaDeviceProxies) alsaDeviceProxies;
@@ -124,6 +127,7 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
         // only, #434) gets the data converted in transfer(): one buffer, for the largest write.
         mHwBuffer.assign(isHwConversionNeeded() ? mBufferSizeFrames * getHwFrameSizeBytes() : 0, 0);
         mLimiter.reset();
+        mWatch.reset();
         return ::android::OK;
     }
     for (size_t i = 0; i < alsaDeviceProxies.size(); ++i) {
@@ -212,10 +216,25 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
             }
             hwData = mHwBuffer.data();
         }
+        // Digital silence (AudioFlinger writes zeros while no track plays) running dry is no gap.
+        const auto* bytes = static_cast<const uint8_t*>(buffer);
+        const bool hasSound =
+                std::any_of(bytes, bytes + bytesToTransfer, [](uint8_t byte) { return byte != 0; });
         for (size_t i = 0; i < mAlsaDeviceProxies.size(); ++i) {
-            if (int ret = proxy_write_with_retries(mAlsaDeviceProxies[i].get(), hwData, hwBytes,
-                                                   mReadWriteRetries);
-                ret != 0) {
+            // The first PCM is watched; a stream plays on one.
+            struct pcm* watched = i == 0 ? mAlsaDeviceProxies[i].get()->pcm : nullptr;
+            mWatch.beforeWrite(watched, hasSound);
+            const auto writeStart = std::chrono::steady_clock::now();
+            const int ret = proxy_write_with_retries(mAlsaDeviceProxies[i].get(), hwData, hwBytes,
+                                                     mReadWriteRetries);
+            if (i == 0) {
+                mWatch.afterWrite(watched,
+                                  std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                          std::chrono::steady_clock::now() - writeStart)
+                                          .count(),
+                                  static_cast<unsigned int>(mSampleRate));
+            }
+            if (ret != 0) {
                 LOG(WARNING) << __func__ << ": write failed for device " << i << ": " << ret;
                 // A card that refuses the data no longer paces the stream: wait a buffer's time.
                 usleep(static_cast<useconds_t>(frameCount * 1000000 / mSampleRate));
@@ -318,11 +337,19 @@ void StreamAlsaMonoPipe::outputIoThread(size_t idx) {
 void StreamAlsaMonoPipe::teardownIo() {
     mIoThreadIsRunning = false;
     if (!mIsInput) {
-        // What the limiter did while the stream played, when it had anything to do (#603).
+        // What the limiter did while the stream played, when it had anything to do, and what the
+        // PCM went through (#603).
         if (const std::string report = mLimiter.report(); !report.empty()) {
             LOG(INFO) << __func__ << ": " << report;
         }
+        const std::optional<float> loudest =
+                mConfig->format == PCM_FORMAT_FLOAT_LE ? std::optional<float>(mLimiter.loudest())
+                                                       : std::nullopt;
+        if (const std::string report = mWatch.report(loudest); !report.empty()) {
+            LOG(INFO) << __func__ << ": " << report;
+        }
         mLimiter.reset();
+        mWatch.reset();
     }
     if (mIsInput) {
         LOG(DEBUG) << __func__ << ": shutting down pipes";
