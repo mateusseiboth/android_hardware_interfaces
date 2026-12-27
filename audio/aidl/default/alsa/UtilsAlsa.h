@@ -122,6 +122,8 @@ class PeakLimiter {
     void process(float* samples, size_t frames, unsigned int channels);
     // What it did since the last reset, one line for the log; empty when no frame went over.
     std::string report() const;
+    // The loudest frame it got since the last reset (1.0 is full scale), before its gain.
+    float loudest() const { return mLoudest; }
 
   private:
     static constexpr float kLimit = 0.98f;           // about -0.2 dBFS
@@ -132,6 +134,40 @@ class PeakLimiter {
     uint64_t mFrames = 0;
     float mLoudest = 0.0f;
     float mLowestGain = 1.0f;
+};
+// What a playback PCM went through while a stream played, for the log the stream writes when it
+// stops. #603: a rare crackle with several sounds at once, on the laptop's speakers only, and a log
+// where the limiter never had anything to do. The sound card can also run dry between two writes:
+// tinyalsa restarts it inside the next write and says nothing, and the HAL reported no underrun.
+// Before each write the PCM's fill is read: a PCM that is no longer running after the stream's
+// first write ran dry (an underrun; one after a buffer with sound is a gap that is heard). A write
+// that blocks longer than the whole PCM buffer takes to play, plus two periods, had the card
+// stopped or the writer held off the CPU meanwhile. The lowest fill tells how close the card came
+// to running dry.
+class PlaybackWatch {
+  public:
+    void reset() { *this = PlaybackWatch(); }
+    // A resume after a pause: the PCM ran dry while nothing was written, which is no gap.
+    void resume() { mIsResuming = true; }
+    // Before writing to `pcm`; `hasSound` is false for a buffer of digital silence.
+    void beforeWrite(struct pcm* pcm, bool hasSound);
+    // After the write, with how long it blocked.
+    void afterWrite(struct pcm* pcm, int64_t elapsedNs, unsigned int sampleRate);
+    // One line for the log, with the loudest frame when it is known (1.0 is full scale); empty
+    // when nothing was written.
+    std::string report(std::optional<float> loudest) const;
+
+  private:
+    uint64_t mWrites = 0;
+    uint64_t mUnderruns = 0;
+    uint64_t mUnderrunsAfterSound = 0;
+    uint64_t mLateWrites = 0;
+    int64_t mLongestWriteNs = 0;
+    unsigned int mBufferFrames = 0;
+    unsigned int mLowestFill = 0;
+    bool mHasFill = false;
+    bool mLastHadSound = false;
+    bool mIsResuming = false;
 };
 // What a recording read from its PCM, per channel, on the 32-bit scale: the loudest sample, and
 // the sums that give the mean (a constant offset, which is heard as nothing) and the power around

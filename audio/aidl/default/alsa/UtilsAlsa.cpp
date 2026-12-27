@@ -675,6 +675,56 @@ std::string PeakLimiter::report() const {
            db(mLowestGain) + " dB";
 }
 
+void PlaybackWatch::beforeWrite(struct pcm* pcm, bool hasSound) {
+    if (pcm == nullptr) return;
+    mBufferFrames = pcm_get_buffer_size(pcm);
+    unsigned int avail = 0;
+    struct timespec timestamp = {};
+    // A playback PCM stops when it runs dry (its stop threshold is the whole buffer): the call then
+    // fails, or finds the buffer empty. Before the stream's first write it has not started yet.
+    const bool isReadable = pcm_get_htimestamp(pcm, &avail, &timestamp) == 0;
+    const unsigned int fill = isReadable && avail < mBufferFrames ? mBufferFrames - avail : 0;
+    if (mWrites > 0 && !mIsResuming) {
+        if (fill == 0) {
+            ++mUnderruns;
+            if (mLastHadSound) ++mUnderrunsAfterSound;
+        }
+        mLowestFill = mHasFill ? std::min(mLowestFill, fill) : fill;
+        mHasFill = true;
+    }
+    mLastHadSound = hasSound;
+    mIsResuming = false;
+}
+
+void PlaybackWatch::afterWrite(struct pcm* pcm, int64_t elapsedNs, unsigned int sampleRate) {
+    ++mWrites;
+    mLongestWriteNs = std::max(mLongestWriteNs, elapsedNs);
+    if (pcm == nullptr || sampleRate == 0) return;
+    const struct pcm_config* config = pcm_get_config(pcm);
+    const int64_t periodFrames = config != nullptr ? config->period_size : 0;
+    // A blocking write waits at most until the whole buffer has played, plus a period's wakeup.
+    const int64_t limitNs = (static_cast<int64_t>(mBufferFrames) + 2 * periodFrames) *
+                            1000000000LL / sampleRate;
+    if (mWrites > 1 && elapsedNs > limitNs) ++mLateWrites;
+}
+
+std::string PlaybackWatch::report(std::optional<float> loudest) const {
+    if (mWrites == 0) return "";
+    const std::string level =
+            loudest.has_value()
+                    ? ", loudest frame " +
+                              std::to_string(std::lround(
+                                      20.0 * std::log10(std::max(loudest.value(), 1e-6f)))) +
+                              " dBFS"
+                    : std::string();
+    return "playback: " + std::to_string(mWrites) + " writes to a PCM buffer of " +
+           std::to_string(mBufferFrames) + " frames, lowest fill " +
+           (mHasFill ? std::to_string(mLowestFill) : std::string("-")) + " frames, " +
+           std::to_string(mUnderruns) + " underruns (" + std::to_string(mUnderrunsAfterSound) +
+           " after sound), " + std::to_string(mLateWrites) + " late writes, longest " +
+           std::to_string(mLongestWriteNs / 1000000) + " ms" + level;
+}
+
 namespace {
 
 std::string toDbfs(double amplitude) {
