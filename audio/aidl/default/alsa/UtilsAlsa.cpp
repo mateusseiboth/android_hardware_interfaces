@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <set>
 
@@ -277,6 +278,57 @@ void applyGainToFloatBuffer(float* floatBuffer, const size_t bufferSizeBytes, co
     }
 }
 
+// The upper limit of a PCM parameter, or no limit when the PCM sets none.
+size_t getPcmParamMax(const struct pcm_params* params, enum pcm_param param) {
+    const unsigned int max = pcm_params_get_max(params, param);
+    return max != 0 ? max : std::numeric_limits<size_t>::max();
+}
+
+// A built-in PCM opens with the stream's buffer in DEFAULT_PERIOD_COUNT (4) periods
+// (profile_fill_builtin_device_info). A DMA engine with fixed limits refuses that on hw_params
+// (EINVAL): the stream failed to start, stayed in its error state and played nothing until
+// audioserver restarted. The ACP of AMD's Stoney Ridge Chromebooks takes exactly 2 periods of 1 to
+// 4 KiB, 8 KiB in all (acp_st_pcm_hardware_playback and _capture): the speakers and the headphone
+// jack of an Acer Spin 311 stayed silent with the card found and its PCMs named (#604, #671). The
+// period count, the period size and the buffer are kept within what the PCM takes, as close to the
+// wanted ones as it allows. A PCM that takes them as they are keeps them.
+void fitPeriodsToPcm(alsa_device_profile* profile) {
+    struct pcm_config& config = profile->default_config;
+    const size_t frameBytes = pcm_format_to_bits(config.format) / 8 * config.channels;
+    if (frameBytes == 0 || config.period_count == 0 || config.period_size == 0) return;
+    struct pcm_params* params =
+            pcm_params_get(static_cast<unsigned int>(profile->card),
+                           static_cast<unsigned int>(profile->device),
+                           static_cast<unsigned int>(profile->direction));
+    if (params == nullptr) return;
+    const size_t minPeriods = std::max(1u, pcm_params_get_min(params, PCM_PARAM_PERIODS));
+    const size_t maxPeriods = std::max(minPeriods, getPcmParamMax(params, PCM_PARAM_PERIODS));
+    const size_t minPeriodBytes = pcm_params_get_min(params, PCM_PARAM_PERIOD_BYTES);
+    const size_t maxPeriodBytes =
+            std::max(minPeriodBytes, getPcmParamMax(params, PCM_PARAM_PERIOD_BYTES));
+    const size_t maxBufferBytes = getPcmParamMax(params, PCM_PARAM_BUFFER_BYTES);
+    pcm_params_free(params);
+
+    const size_t periods = std::clamp<size_t>(config.period_count, minPeriods, maxPeriods);
+    const size_t bufferBytes =
+            std::min(static_cast<size_t>(config.period_size) * config.period_count * frameBytes,
+                     maxBufferBytes);
+    const size_t periodBytes = std::clamp(bufferBytes / periods, minPeriodBytes, maxPeriodBytes);
+    // Whole frames, and not under the PCM's smallest period.
+    size_t periodFrames = periodBytes / frameBytes;
+    if (periodFrames * frameBytes < minPeriodBytes) ++periodFrames;
+    if (periods == config.period_count && periodFrames == config.period_size) return;
+    LOG(INFO) << __func__ << ": card " << profile->card << " device " << profile->device
+              << (profile->direction == PCM_IN ? " capture" : " playback") << " takes "
+              << minPeriods << "-" << maxPeriods << " periods of " << minPeriodBytes << "-"
+              << maxPeriodBytes << " bytes, " << maxBufferBytes << " bytes in all: opens "
+              << periods << " periods of " << periodFrames << " frames instead of "
+              << config.period_count << " of " << config.period_size;
+    config.period_count = static_cast<unsigned int>(periods);
+    config.period_size = static_cast<unsigned int>(periodFrames);
+    profile->min_period_size = profile->max_period_size = config.period_size;
+}
+
 }  // namespace
 
 std::ostream& operator<<(std::ostream& os, const DeviceProfile& device) {
@@ -415,6 +467,7 @@ DeviceProxy openProxyForAttachedDevice(const DeviceProfile& deviceProfile,
     if (!profile_fill_builtin_device_info(proxy.getProfile(), pcmConfig, bufferFrameCount)) {
         LOG(FATAL) << __func__ << ": failed to init for built-in device, address=" << deviceProfile;
     }
+    fitPeriodsToPcm(proxy.getProfile());
     if (int err = proxy_prepare_from_default_config(proxy.get(), proxy.getProfile()); err != 0) {
         LOG(FATAL) << __func__ << ": fail to prepare for device address=" << deviceProfile
                    << " error=" << err;
