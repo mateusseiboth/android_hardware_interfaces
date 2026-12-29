@@ -196,6 +196,8 @@ cc_binary {
     ],
     static_libs: [
         "libaudioserviceexampleimpl",
+        // The static library's own static_libs don't reach this binary's link in the APEX variant.
+        "librnnoise",
     ],
     shared_libs: [
         "android.hardware.bluetooth.audio-impl",
