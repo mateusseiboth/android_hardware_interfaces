@@ -66,6 +66,7 @@ cc_library {
         "XsdcConversion.cpp",
         "alsa/Mixer.cpp",
         "alsa/ModuleAlsa.cpp",
+        "alsa/NoiseSuppressor.cpp",
         "alsa/StreamAlsa.cpp",
         "alsa/StreamAlsaBase.cpp",
         "alsa/StreamAlsaMonoPipe.cpp",
@@ -116,6 +117,10 @@ cc_library {
         "libmedia_helper",
         "libmediautils_vendor",
         "libstagefright_foundation",
+    ],
+    // RNNoise, for the desktop effects' studio mic (alsa/NoiseSuppressor.cpp).
+    static_libs: [
+        "librnnoise",
     ],
     export_shared_lib_headers: [
         "libaudio_aidl_conversion_common_ndk",

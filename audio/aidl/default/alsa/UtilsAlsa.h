@@ -191,6 +191,13 @@ bool updateCaptureLevels(const void* src, enum pcm_format format, size_t frames,
 // the sound of the mean of the first two channels. "silent" stands for a level of zero.
 std::string captureLevelsToString(const CaptureLevels& levels);
 
+// A recording that wants the microphone's sound as it is: an unprocessed one (measurement apps),
+// or voice recognition, which the CDD wants without automatic gain control or noise reduction.
+// A call (VOICE_COMMUNICATION) is processed: the effects configuration gives it only echo
+// cancellation and noise suppression, which run after the HAL, and no gain control of its own.
+// An app that adds the AutomaticGainControl effect gets at most 9 dB more on top.
+bool isRawCaptureRequested(const StreamCommonInterface::Metadata& metadata);
+
 ::aidl::android::media::audio::common::AudioFormatDescription
 c2aidl_pcm_format_AudioFormatDescription(enum pcm_format legacy);
 pcm_format aidl2c_AudioFormatDescription_pcm_format(

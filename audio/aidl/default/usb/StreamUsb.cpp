@@ -33,7 +33,30 @@ using aidl::android::media::audio::common::MicrophoneInfo;
 namespace aidl::android::hardware::audio::core {
 
 StreamUsb::StreamUsb(StreamContext* context, const Metadata& metadata)
-    : StreamAlsa(context, metadata, 1 /*readWriteRetries*/) {}
+    : StreamAlsa(context, metadata, 1 /*readWriteRetries*/) {
+    mIsRawCaptureRequested = alsa::isRawCaptureRequested(metadata);
+}
+
+::android::status_t StreamUsb::standby() {
+    mNoiseSuppressor.finish();
+    return StreamAlsa::standby();
+}
+
+::android::status_t StreamUsb::start() {
+    // A resume after a pause keeps the PCM open, and the noise suppression goes on where it was.
+    const bool isPcmOpening = mAlsaDeviceProxies.empty();
+    RETURN_STATUS_IF_ERROR(StreamAlsa::start());
+    if (isPcmOpening && mIsInput && mConfig.has_value()) {
+        mNoiseSuppressor.configure(mConfig->format, mConfig->channels, mSampleRate,
+                                   mBufferSizeFrames);
+    }
+    return ::android::OK;
+}
+
+void StreamUsb::shutdown() {
+    mNoiseSuppressor.finish();
+    StreamAlsa::shutdown();
+}
 
 ndk::ScopedAStatus StreamUsb::setConnectedDevices(
         const std::vector<AudioDevice>& connectedDevices) {
@@ -67,7 +90,17 @@ ndk::ScopedAStatus StreamUsb::setConnectedDevices(
         *latencyMs = StreamDescriptor::LATENCY_UNKNOWN;
         return ::android::OK;
     }
-    return StreamAlsa::transfer(buffer, frameCount, actualFrameCount, latencyMs);
+    RETURN_STATUS_IF_ERROR(StreamAlsa::transfer(buffer, frameCount, actualFrameCount, latencyMs));
+    if (mIsInput) mNoiseSuppressor.process(buffer, *actualFrameCount, mIsRawCaptureRequested);
+    return ::android::OK;
+}
+
+ndk::ScopedAStatus StreamUsb::updateMetadataCommon(const Metadata& metadata) {
+    if (auto status = StreamAlsa::updateMetadataCommon(metadata); !status.isOk()) {
+        return status;
+    }
+    mIsRawCaptureRequested = alsa::isRawCaptureRequested(metadata);
+    return ndk::ScopedAStatus::ok();
 }
 
 std::vector<alsa::DeviceProfile> StreamUsb::getDeviceProfiles() {

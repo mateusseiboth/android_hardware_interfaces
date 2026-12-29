@@ -21,7 +21,6 @@
 #include <algorithm>
 #include <cstdio>
 #include <string>
-#include <variant>
 #include <vector>
 
 #include <Log.h>
@@ -40,7 +39,6 @@ using aidl::android::media::audio::common::AudioDeviceAddress;
 using aidl::android::media::audio::common::AudioDeviceDescription;
 using aidl::android::media::audio::common::AudioDeviceType;
 using aidl::android::media::audio::common::AudioOffloadInfo;
-using aidl::android::media::audio::common::AudioSource;
 using aidl::android::media::audio::common::MicrophoneInfo;
 using android::base::GetBoolProperty;
 
@@ -103,21 +101,6 @@ bool isUsbCard(int card) {
     return access(usbId.c_str(), F_OK) == 0;
 }
 
-// A recording that wants the microphone's sound as it is: an unprocessed one (measurement apps),
-// or voice recognition, which the CDD wants without automatic gain control or noise reduction.
-// A call (VOICE_COMMUNICATION) is processed: the effects configuration gives it only echo
-// cancellation and noise suppression, which run after the HAL, and no gain control of its own.
-// An app that adds the AutomaticGainControl effect gets at most 9 dB more on top.
-bool isRawCaptureRequested(const StreamCommonInterface::Metadata& metadata) {
-    const auto* sinkMetadata = std::get_if<SinkMetadata>(&metadata);
-    if (sinkMetadata == nullptr) return false;
-    return std::any_of(sinkMetadata->tracks.begin(), sinkMetadata->tracks.end(),
-                       [](const auto& track) {
-                           return track.source == AudioSource::UNPROCESSED ||
-                                  track.source == AudioSource::VOICE_RECOGNITION;
-                       });
-}
-
 }  // namespace
 
 StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
@@ -125,7 +108,7 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
       mIsAsynchronous(!!getContext().getAsyncCallback()),
       mStubDriver(getContext()) {
     context->startStreamDataProcessor();
-    mIsRawCaptureRequested = isRawCaptureRequested(metadata);
+    mIsRawCaptureRequested = alsa::isRawCaptureRequested(metadata);
 }
 
 ::android::status_t StreamPrimary::init(DriverCallbackInterface* callback) {
@@ -204,6 +187,7 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
     RETURN_STATUS_IF_ERROR(
             StreamAlsaMonoPipe::transfer(buffer, frameCount, actualFrameCount, latencyMs));
     if (mIsMicProcessing) processMic(buffer, *actualFrameCount);
+    if (mIsInput) mNoiseSuppressor.process(buffer, *actualFrameCount, mIsRawCaptureRequested);
     return ::android::OK;
 }
 
@@ -245,13 +229,17 @@ ndk::ScopedAStatus StreamPrimary::updateMetadataCommon(const Metadata& metadata)
     if (auto status = StreamAlsaMonoPipe::updateMetadataCommon(metadata); !status.isOk()) {
         return status;
     }
-    mIsRawCaptureRequested = isRawCaptureRequested(metadata);
+    mIsRawCaptureRequested = alsa::isRawCaptureRequested(metadata);
     return ndk::ScopedAStatus::ok();
 }
 
 void StreamPrimary::startMicProcessing(bool isBuiltInMic) {
     mIsMicProcessing = false;
-    if (!isBuiltInMic || !mConfig.has_value()) return;
+    if (!mIsInput || !mConfig.has_value()) return;
+    // The studio mic's noise suppression is for every microphone this module records: the
+    // built-in one, a headset's, and a USB webcam's standing for the built-in one (#141).
+    mNoiseSuppressor.configure(mConfig->format, mConfig->channels, mSampleRate, mBufferSizeFrames);
+    if (!isBuiltInMic) return;
     if (const int card = mCurrAlsaDeviceId.first; isUsbCard(card)) {
         LOG(INFO) << __func__ << ": the built-in microphone is USB card " << card
                   << ", recorded as it is";
@@ -283,6 +271,7 @@ void StreamPrimary::processMic(void* buffer, size_t frames) {
 }
 
 void StreamPrimary::stopMicProcessing() {
+    mNoiseSuppressor.finish();
     if (!mIsMicProcessing) return;
     mIsMicProcessing = false;
     LOG(INFO) << __func__ << ": " << mMicProcessor.finish();
