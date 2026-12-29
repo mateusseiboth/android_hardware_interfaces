@@ -20,6 +20,7 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <variant>
 
 #define LOG_TAG "AHAL_AlsaUtils"
 #include <Log.h>
@@ -33,12 +34,14 @@
 #include "core-impl/utils.h"
 
 using aidl::android::hardware::audio::common::getChannelCount;
+using aidl::android::hardware::audio::common::SinkMetadata;
 using aidl::android::media::audio::common::AudioChannelLayout;
 using aidl::android::media::audio::common::AudioDeviceAddress;
 using aidl::android::media::audio::common::AudioFormatDescription;
 using aidl::android::media::audio::common::AudioFormatType;
 using aidl::android::media::audio::common::AudioIoFlags;
 using aidl::android::media::audio::common::AudioPortExt;
+using aidl::android::media::audio::common::AudioSource;
 using aidl::android::media::audio::common::PcmType;
 
 namespace aidl::android::hardware::audio::core::alsa {
@@ -854,6 +857,16 @@ void applyGain(void* buffer, float gain, size_t bufferSizeBytes, enum pcm_format
             LOG(FATAL) << __func__ << ": unsupported pcm format " << pcmFormat;
             break;
     }
+}
+
+bool isRawCaptureRequested(const StreamCommonInterface::Metadata& metadata) {
+    const auto* sinkMetadata = std::get_if<SinkMetadata>(&metadata);
+    if (sinkMetadata == nullptr) return false;
+    return std::any_of(sinkMetadata->tracks.begin(), sinkMetadata->tracks.end(),
+                       [](const auto& track) {
+                           return track.source == AudioSource::UNPROCESSED ||
+                                  track.source == AudioSource::VOICE_RECOGNITION;
+                       });
 }
 
 }  // namespace aidl::android::hardware::audio::core::alsa

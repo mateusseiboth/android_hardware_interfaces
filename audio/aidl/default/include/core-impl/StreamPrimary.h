@@ -24,6 +24,7 @@
 
 #include "DriverStubImpl.h"
 #include "StreamAlsaMonoPipe.h"
+#include "alsa/NoiseSuppressor.h"
 #include "primary/BuiltInMicProcessor.h"
 #include "primary/PrimaryMixer.h"
 
@@ -74,8 +75,10 @@ class StreamPrimary : public StreamAlsaMonoPipe {
     bool isStubStreamOnWorker() const { return mCurrAlsaDeviceId == kStubDeviceId; }
     // True when setConnectedDevices picked another PCM than the one the worker has open.
     bool isDeviceChangedOnWorker();
-    // The built-in microphone's processing (#514), on the worker thread: set up when its PCM opens,
-    // applied to each buffer read, ended (and logged) when the PCM closes.
+    // The built-in microphone's processing (#514), and the studio mic's noise suppression for any
+    // microphone, on the worker thread: set up when its PCM opens, applied to each buffer read
+    // (the noise suppression after the #514 processing, on speech at its level), ended (and
+    // logged) when the PCM closes.
     void startMicProcessing(bool isBuiltInMic);
     void processMic(void* buffer, size_t frames);
     void stopMicProcessing();
@@ -99,6 +102,7 @@ class StreamPrimary : public StreamAlsaMonoPipe {
     bool mIsMicProcessing = false;
     // The processing is set aside while a recording asks for raw sound.
     bool mIsMicBypassed = false;
+    alsa::NoiseSuppressor mNoiseSuppressor;
 };
 
 class StreamInPrimary final : public StreamIn, public StreamPrimary, public StreamInHwGainHelper {

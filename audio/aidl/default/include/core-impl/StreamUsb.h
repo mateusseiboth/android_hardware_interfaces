@@ -23,6 +23,7 @@
 #include <aidl/android/media/audio/common/AudioChannelLayout.h>
 
 #include "StreamAlsa.h"
+#include "alsa/NoiseSuppressor.h"
 
 namespace aidl::android::hardware::audio::core {
 
@@ -31,11 +32,15 @@ class StreamUsb : public StreamAlsa {
     StreamUsb(StreamContext* context, const Metadata& metadata);
 
     // Methods of 'DriverInterface'.
+    ::android::status_t standby() override;
+    ::android::status_t start() override;
     ::android::status_t transfer(void* buffer, size_t frameCount, size_t* actualFrameCount,
                                  int32_t* latencyMs) override;
+    void shutdown() override;
 
     // Overridden methods of 'StreamCommonImpl', called on a Binder thread.
     ndk::ScopedAStatus setConnectedDevices(const ConnectedDevices& devices) override;
+    ndk::ScopedAStatus updateMetadataCommon(const Metadata& metadata) override;
 
   protected:
     std::vector<alsa::DeviceProfile> getDeviceProfiles() override;
@@ -43,6 +48,12 @@ class StreamUsb : public StreamAlsa {
     mutable std::mutex mLock;
     std::vector<alsa::DeviceProfile> mConnectedDeviceProfiles GUARDED_BY(mLock);
     std::atomic<bool> mConnectedDevicesUpdated = false;
+    // Whether a recording asked for the microphone's sound as it is, from the stream's metadata.
+    // Set on a Binder thread, read by the worker.
+    std::atomic<bool> mIsRawCaptureRequested = false;
+    // The studio mic's noise suppression for a USB microphone: set up when the PCM opens, applied
+    // to each buffer read, ended when it closes. Used by the worker thread only.
+    alsa::NoiseSuppressor mNoiseSuppressor;
 };
 
 class StreamInUsb final : public StreamIn, public StreamUsb {
