@@ -46,7 +46,7 @@ StreamUsb::StreamUsb(StreamContext* context, const Metadata& metadata)
 ::android::status_t StreamUsb::start() {
     // A resume after a pause keeps the PCM open, and the noise suppression goes on where it was.
     const bool isPcmOpening = mAlsaDeviceProxies.empty();
-    RETURN_STATUS_IF_ERROR(StreamAlsa::start());
+    if (::android::status_t status = StreamAlsa::start(); status != ::android::OK) return status;
     if (isPcmOpening && mIsInput && mConfig.has_value()) {
         mNoiseSuppressor.configure(mConfig->format, mConfig->channels, mSampleRate,
                                    mBufferSizeFrames);
@@ -108,7 +108,11 @@ ndk::ScopedAStatus StreamUsb::setConnectedDevices(
         *latencyMs = StreamDescriptor::LATENCY_UNKNOWN;
         return ::android::OK;
     }
-    RETURN_STATUS_IF_ERROR(StreamAlsa::transfer(buffer, frameCount, actualFrameCount, latencyMs));
+    if (::android::status_t status =
+                StreamAlsa::transfer(buffer, frameCount, actualFrameCount, latencyMs);
+        status != ::android::OK) {
+        return status;
+    }
     if (mIsInput) mNoiseSuppressor.process(buffer, *actualFrameCount, mIsRawCaptureRequested);
     if (mIsInput) mInputGain.process(buffer, *actualFrameCount);
     return ::android::OK;
