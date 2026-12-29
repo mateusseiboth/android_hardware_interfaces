@@ -64,6 +64,7 @@ cc_library {
         "Stream.cpp",
         "Telephony.cpp",
         "XsdcConversion.cpp",
+        "alsa/InputGain.cpp",
         "alsa/Mixer.cpp",
         "alsa/ModuleAlsa.cpp",
         "alsa/NoiseSuppressor.cpp",

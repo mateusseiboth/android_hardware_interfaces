@@ -94,6 +94,18 @@ bool isBuiltInMicDevice(const std::vector<AudioDevice>& devices) {
                                        type.type == AudioDeviceType::IN_MICROPHONE_BACK);
 }
 
+// The microphone's name in the Sound panel's sensitivity setting (alsa::InputGain): the built-in
+// one (also a USB webcam standing for it, #141, which the panel lists as the built-in microphone) or
+// the sound card's headset jack. Other inputs of this module have no sensitivity.
+std::string getMicGainKey(const std::vector<AudioDevice>& devices) {
+    if (isBuiltInMicDevice(devices)) return "mic";
+    if (devices.size() == 1 && devices[0].type.type == AudioDeviceType::IN_HEADSET &&
+        devices[0].type.connection == AudioDeviceDescription::CONNECTION_ANALOG) {
+        return "headset";
+    }
+    return "";
+}
+
 // A desktop with no microphone of its own gets a USB webcam's as its built-in one (#141:
 // pc-audio.sh names the USB card in vendor.audio.mic.alsa). That one is not processed.
 bool isUsbCard(int card) {
@@ -138,6 +150,7 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
 
 ::android::status_t StreamPrimary::start() {
     bool isStub = true, shutdownAlsaStream = false, isBuiltInMic = false;
+    std::string micGainKey;
     {
         std::lock_guard l(mLock);
         if (mAlsaDeviceId != kStubDeviceId) {
@@ -150,6 +163,7 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
                 mCurrAlsaDeviceId != mAlsaDeviceId && mCurrAlsaDeviceId != kStubDeviceId;
         mCurrAlsaDeviceId = mAlsaDeviceId;
         isBuiltInMic = mIsInput && isBuiltInMicDevice(mConnectedDevices);
+        if (mIsInput) micGainKey = getMicGainKey(mConnectedDevices);
     }
     if (shutdownAlsaStream) {
         stopMicProcessing();
@@ -161,7 +175,7 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
     // A resume after a pause keeps the PCM open, and the processing goes on where it was.
     const bool isPcmOpening = mAlsaDeviceProxies.empty();
     RETURN_STATUS_IF_ERROR(StreamAlsaMonoPipe::start());
-    if (isPcmOpening) startMicProcessing(isBuiltInMic);
+    if (isPcmOpening) startMicProcessing(isBuiltInMic, micGainKey);
     mStartTimeNs = ::android::uptimeNanos();
     mFramesSinceStart = 0;
     mSkipNextTransfer = false;
@@ -188,6 +202,7 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
             StreamAlsaMonoPipe::transfer(buffer, frameCount, actualFrameCount, latencyMs));
     if (mIsMicProcessing) processMic(buffer, *actualFrameCount);
     if (mIsInput) mNoiseSuppressor.process(buffer, *actualFrameCount, mIsRawCaptureRequested);
+    if (mIsInput) mInputGain.process(buffer, *actualFrameCount);
     return ::android::OK;
 }
 
@@ -233,12 +248,14 @@ ndk::ScopedAStatus StreamPrimary::updateMetadataCommon(const Metadata& metadata)
     return ndk::ScopedAStatus::ok();
 }
 
-void StreamPrimary::startMicProcessing(bool isBuiltInMic) {
+void StreamPrimary::startMicProcessing(bool isBuiltInMic, const std::string& micGainKey) {
     mIsMicProcessing = false;
     if (!mIsInput || !mConfig.has_value()) return;
     // The studio mic's noise suppression is for every microphone this module records: the
     // built-in one, a headset's, and a USB webcam's standing for the built-in one (#141).
     mNoiseSuppressor.configure(mConfig->format, mConfig->channels, mSampleRate, mBufferSizeFrames);
+    // The sensitivity the person set for this microphone, last, on the sound as the app gets it.
+    mInputGain.configure(micGainKey, mConfig->format, mConfig->channels, mSampleRate);
     if (!isBuiltInMic) return;
     if (const int card = mCurrAlsaDeviceId.first; isUsbCard(card)) {
         LOG(INFO) << __func__ << ": the built-in microphone is USB card " << card
@@ -272,6 +289,9 @@ void StreamPrimary::processMic(void* buffer, size_t frames) {
 
 void StreamPrimary::stopMicProcessing() {
     mNoiseSuppressor.finish();
+    if (const std::string gain = mInputGain.finish(); !gain.empty()) {
+        LOG(INFO) << __func__ << ": " << gain;
+    }
     if (!mIsMicProcessing) return;
     mIsMicProcessing = false;
     LOG(INFO) << __func__ << ": " << mMicProcessor.finish();

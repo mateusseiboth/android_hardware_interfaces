@@ -23,6 +23,7 @@
 #include <aidl/android/media/audio/common/AudioChannelLayout.h>
 
 #include "StreamAlsa.h"
+#include "alsa/InputGain.h"
 #include "alsa/NoiseSuppressor.h"
 
 namespace aidl::android::hardware::audio::core {
@@ -44,6 +45,8 @@ class StreamUsb : public StreamAlsa {
 
   protected:
     std::vector<alsa::DeviceProfile> getDeviceProfiles() override;
+    std::string getMicGainKey();
+    void finishInputProcessing();
 
     mutable std::mutex mLock;
     std::vector<alsa::DeviceProfile> mConnectedDeviceProfiles GUARDED_BY(mLock);
@@ -54,6 +57,8 @@ class StreamUsb : public StreamAlsa {
     // The studio mic's noise suppression for a USB microphone: set up when the PCM opens, applied
     // to each buffer read, ended when it closes. Used by the worker thread only.
     alsa::NoiseSuppressor mNoiseSuppressor;
+    // The microphone's sensitivity from the Sound panel, after the noise suppression.
+    alsa::InputGain mInputGain;
 };
 
 class StreamInUsb final : public StreamIn, public StreamUsb {
