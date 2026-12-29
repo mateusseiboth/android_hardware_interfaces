@@ -15,6 +15,7 @@
  */
 
 #include <limits>
+#include <string>
 
 #define LOG_TAG "AHAL_StreamUsb"
 #include <Log.h>
@@ -38,7 +39,7 @@ StreamUsb::StreamUsb(StreamContext* context, const Metadata& metadata)
 }
 
 ::android::status_t StreamUsb::standby() {
-    mNoiseSuppressor.finish();
+    finishInputProcessing();
     return StreamAlsa::standby();
 }
 
@@ -49,12 +50,29 @@ StreamUsb::StreamUsb(StreamContext* context, const Metadata& metadata)
     if (isPcmOpening && mIsInput && mConfig.has_value()) {
         mNoiseSuppressor.configure(mConfig->format, mConfig->channels, mSampleRate,
                                    mBufferSizeFrames);
+        mInputGain.configure(getMicGainKey(), mConfig->format, mConfig->channels, mSampleRate);
     }
     return ::android::OK;
 }
 
-void StreamUsb::shutdown() {
+// The USB microphone's name in the Sound panel's sensitivity setting (alsa::InputGain): its PCM,
+// "usb<card>_<device>", which PcSound writes from the device's address ("card=2;device=0").
+std::string StreamUsb::getMicGainKey() {
+    std::lock_guard guard(mLock);
+    if (mConnectedDeviceProfiles.size() != 1) return "";
+    const auto& profile = mConnectedDeviceProfiles[0];
+    return "usb" + std::to_string(profile.card) + "_" + std::to_string(profile.device);
+}
+
+void StreamUsb::finishInputProcessing() {
     mNoiseSuppressor.finish();
+    if (const std::string gain = mInputGain.finish(); !gain.empty()) {
+        LOG(INFO) << __func__ << ": " << gain;
+    }
+}
+
+void StreamUsb::shutdown() {
+    finishInputProcessing();
     StreamAlsa::shutdown();
 }
 
@@ -92,6 +110,7 @@ ndk::ScopedAStatus StreamUsb::setConnectedDevices(
     }
     RETURN_STATUS_IF_ERROR(StreamAlsa::transfer(buffer, frameCount, actualFrameCount, latencyMs));
     if (mIsInput) mNoiseSuppressor.process(buffer, *actualFrameCount, mIsRawCaptureRequested);
+    if (mIsInput) mInputGain.process(buffer, *actualFrameCount);
     return ::android::OK;
 }
 
