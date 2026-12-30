@@ -1,0 +1,67 @@
+/*
+ * Copyright (C) 2026 The LineageOS Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <set>
+#include <vector>
+
+namespace aidl::android::hardware::bluetooth::impl {
+
+// The USB isochronous alternate setting of a btusb controller, for SCO audio under the user channel.
+//
+// A USB controller carries SCO data on its isochronous interface, which btusb leaves at alternate setting 0 (no
+// bandwidth) until a SCO link comes up. btusb follows the links of the kernel's own stack only: under the user
+// channel the kernel sees no links, so the interface stayed at 0 and a headset's call link was silent both ways.
+// Since Linux 6.15 the user channel can switch it with HCI driver packets (btusb "Supported Altsettings" and
+// "Switch Altsetting"). This follows the controller's Synchronous Connection Complete and Disconnection Complete
+// events and picks the setting btusb would (btusb_work): CVSD with 16-bit samples, as the stack sets up, 2, 4 or 5
+// for one, two or three links; transparent (mSBC, LC3-SWB) 6 when the interface has it, else 1; 0 with no link.
+// On a kernel or driver without the commands the packets are refused or answered "unknown command": nothing changes.
+class ScoAltSetting {
+  public:
+    // Sends one HCI driver packet (without the packet type byte).
+    using Sender = std::function<void(const std::vector<uint8_t>&)>;
+
+    explicit ScoAltSetting(Sender send);
+
+    // Asks which alternate settings the interface has, and starts from 0 (a stack that died in a call left it up).
+    void start();
+
+    // Every HCI event from the controller, as the stack gets it (event code, length, parameters).
+    void onEvent(const std::vector<uint8_t>& event);
+
+    // Every HCI driver packet from the kernel (opcode, length, parameters).
+    void onDriverPacket(const std::vector<uint8_t>& packet);
+
+  private:
+    uint8_t pickLocked() const;
+    void applyLocked();
+    void switchLocked(uint8_t altSetting);
+
+    Sender mSend;
+    std::mutex mLock;
+    // Open SCO and eSCO links: connection handle -> air mode.
+    std::map<uint16_t, uint8_t> mLinks;
+    std::set<uint8_t> mAltSettings;
+    int mCurrent{-1};
+};
+
+}  // namespace aidl::android::hardware::bluetooth::impl

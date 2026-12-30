@@ -205,7 +205,12 @@ void BluetoothHci::initialize(const std::shared_ptr<hal::IBluetoothHciCallbacks>
             },
             [this](const std::vector<uint8_t>& raw_acl) { mCb->aclDataReceived(raw_acl); },
             [this](const std::vector<uint8_t>& raw_sco) { mCb->scoDataReceived(raw_sco); },
-            [this](const std::vector<uint8_t>& raw_event) { mCb->hciEventReceived(raw_event); },
+            [this](const std::vector<uint8_t>& raw_event) {
+                if (mScoAltSetting) {
+                    mScoAltSetting->onEvent(raw_event);
+                }
+                mCb->hciEventReceived(raw_event);
+            },
             [this](const std::vector<uint8_t>& raw_iso) { mCb->isoDataReceived(raw_iso); },
             []() {
                 // The controller went away under the stack. On resume from sleep a USB controller
@@ -218,7 +223,20 @@ void BluetoothHci::initialize(const std::shared_ptr<hal::IBluetoothHciCallbacks>
                 ALOGW("HCI socket device disconnected, exiting so Bluetooth starts over");
                 _exit(0);
             });
+    // SCO audio over USB (#663): the kernel does not see the stack's SCO links on a user channel, so the HAL moves
+    // btusb's isochronous interface to the right alternate setting (ScoAltSetting.h).
+    mScoAltSetting.reset();
+    if (management_) {
+        mScoAltSetting = std::make_unique<ScoAltSetting>(
+                [this](const std::vector<uint8_t>& packet) { send(PacketType::DRIVER, packet); });
+        mH4->SetDriverCallback([this](const std::vector<uint8_t>& packet) {
+            mScoAltSetting->onDriverPacket(packet);
+        });
+    }
     mFdWatcher.WatchFdForNonBlockingReads(mFd, [this](int) { mH4->OnDataReady(); });
+    if (mScoAltSetting) {
+        mScoAltSetting->start();
+    }
 
     {
         std::lock_guard<std::mutex> guard(mStateMutex);
