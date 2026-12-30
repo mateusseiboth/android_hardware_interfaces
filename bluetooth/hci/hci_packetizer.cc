@@ -32,7 +32,18 @@ const size_t packet_length_offset_for_type[] = {0,
                                                 kEventLengthOffset,
                                                 kIsoLengthOffset};
 
+// DRIVER (0xf1) is outside the tables, which are indexed by the H4 type.
+size_t HciGetHeaderSizeForType(PacketType type) {
+    if (type == PacketType::DRIVER) {
+        return kDriverHeaderSize;
+    }
+    return header_size_for_type[static_cast<uint8_t>(type)];
+}
+
 size_t HciGetPacketLengthForType(PacketType type, const std::vector<uint8_t>& header) {
+    if (type == PacketType::DRIVER) {
+        return (((header[kDriverLengthOffset + 1]) << 8) | header[kDriverLengthOffset]);
+    }
     size_t offset = packet_length_offset_for_type[static_cast<uint8_t>(type)];
     if (type != PacketType::ACL_DATA && type != PacketType::ISO_DATA) {
         return header[offset];
@@ -53,7 +64,7 @@ bool HciPacketizer::OnDataReady(PacketType packet_type, const std::vector<uint8_
 
     switch (state_) {
         case HCI_HEADER: {
-            size_t header_size = header_size_for_type[static_cast<size_t>(packet_type)];
+            size_t header_size = HciGetHeaderSizeForType(packet_type);
             if (bytes_remaining_ == 0) {
                 bytes_remaining_ = header_size;
                 packet_.clear();

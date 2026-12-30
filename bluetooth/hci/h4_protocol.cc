@@ -39,6 +39,10 @@ H4Protocol::H4Protocol(int fd, PacketReadCallback cmd_cb, PacketReadCallback acl
       iso_cb_(std::move(iso_cb)),
       disconnect_cb_(std::move(disconnect_cb)) {}
 
+void H4Protocol::SetDriverCallback(PacketReadCallback driver_cb) {
+    driver_cb_ = std::move(driver_cb);
+}
+
 size_t H4Protocol::Send(PacketType type, const std::vector<uint8_t>& vector) {
     return Send(type, vector.data(), vector.size());
 }
@@ -105,6 +109,11 @@ size_t H4Protocol::OnPacketReady(const std::vector<uint8_t>& packet) {
             break;
         case PacketType::ISO_DATA:
             iso_cb_(packet);
+            break;
+        case PacketType::DRIVER:
+            if (driver_cb_) {
+                driver_cb_(packet);
+            }
             break;
         default: {
             LOG_ALWAYS_FATAL("Bad packet type 0x%x", static_cast<int>(hci_packet_type_));

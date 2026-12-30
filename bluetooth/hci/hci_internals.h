@@ -28,6 +28,9 @@ enum class PacketType : uint8_t {
     SCO_DATA = 3,
     EVENT = 4,
     ISO_DATA = 5,
+    // Linux HCI driver packets (HCI_DRV_PKT): commands to the kernel driver behind a user channel and their
+    // replies, never sent to the controller. Not an H4 type.
+    DRIVER = 0xf1,
 };
 
 // 2 bytes for opcode, 1 byte for parameter length (Volume 4, Part E, 5.4.1)
@@ -49,6 +52,10 @@ static constexpr size_t kEventLengthOffset = 1;
 // 2 bytes for handle, 2 bytes for data length (Volume 4, Part E, 5.4.5)
 static constexpr size_t kIsoHeaderSize = 4;
 static constexpr size_t kIsoLengthOffset = 2;
+
+// 2 bytes for opcode, 2 bytes for parameter length (Linux include/net/bluetooth/hci_drv.h)
+static constexpr size_t kDriverHeaderSize = 4;
+static constexpr size_t kDriverLengthOffset = 2;
 
 static constexpr size_t kMaxHeaderSize = kAclHeaderSize;
 

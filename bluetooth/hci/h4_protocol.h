@@ -39,6 +39,9 @@ class H4Protocol {
 
     void OnDataReady();
 
+    // Replies of the Linux HCI driver to DRIVER packets sent on a user channel. Dropped when not set.
+    void SetDriverCallback(PacketReadCallback driver_cb);
+
   protected:
     size_t OnPacketReady(const std::vector<uint8_t>& packet);
     void SendDataToPacketizer(uint8_t* buffer, size_t length);
@@ -52,6 +55,7 @@ class H4Protocol {
     PacketReadCallback sco_cb_;
     PacketReadCallback event_cb_;
     PacketReadCallback iso_cb_;
+    PacketReadCallback driver_cb_;
     DisconnectCallback disconnect_cb_;
 
     PacketType hci_packet_type_{PacketType::UNKNOWN};
