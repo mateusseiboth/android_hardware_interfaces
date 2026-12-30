@@ -153,10 +153,20 @@ void BluetoothHci::initialize(const std::shared_ptr<hal::IBluetoothHciCallbacks>
         }
     }
 
-    if (old_state != HalState::READY) {
-        ALOGE("initialize: Unexpected State %d", static_cast<int>(old_state));
+    // The HAL proxy passes initialize() on only when it has no live client. A stack that died while
+    // its initialize() waited for hciN (the firmware of a USB radio loaded late) is forgotten by the
+    // proxy without a close(), so ONE_CLIENT here is that dead client's interface: close it and
+    // serve this one. Answering ALREADY_INITIALIZED made the new stack abort, and the fall-through
+    // that followed opened hciN for it anyway, so every restart crashed again (#665).
+    if (old_state == HalState::ONE_CLIENT) {
+        ALOGW("initialize: interface left open by a client that is gone, closing it");
         close();
+        std::lock_guard<std::mutex> guard(mStateMutex);
+        mState = HalState::INITIALIZING;
+    } else if (old_state != HalState::READY) {
+        ALOGE("initialize: Unexpected State %d", static_cast<int>(old_state));
         cb->initializationComplete(Status::ALREADY_INITIALIZED);
+        return;
     }
 
     mCb = cb;
