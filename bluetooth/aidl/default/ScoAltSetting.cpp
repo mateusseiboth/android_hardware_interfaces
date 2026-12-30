@@ -44,7 +44,6 @@ constexpr uint16_t kOpSupportedAltSettings = 0x0400;
 constexpr uint16_t kOpSwitchAltSetting = 0x0401;
 constexpr uint16_t kEvCommandStatus = 0x0000;
 constexpr uint16_t kEvCommandComplete = 0x0001;
-constexpr size_t kDriverHeaderSize = 4;
 // Event header, then the command's opcode and status, then the reply.
 constexpr size_t kReplyOpcodeOffset = 4;
 constexpr size_t kReplyStatusOffset = 6;
