@@ -60,7 +60,16 @@ class ScoPacketizer {
         std::vector<uint8_t> tx;
         // The data size of the controller's packets on this link, 0 before the first one.
         size_t controllerSize{0};
+        // For the log when the link closes: the bytes the controller sent and the mSBC frame starts among them (H2
+        // header and sync word), one per 60 bytes when the data arrives clean. The last three bytes seen, to find a
+        // frame start that spans two packets.
+        size_t rxBytes{0};
+        size_t rxFrameStarts{0};
+        uint32_t rxLastBytes{0};
     };
+
+    // Counts the mSBC frame starts in data from the controller.
+    static void countFrameStarts(Link& link, const uint8_t* data, size_t size);
 
     std::mutex mLock;
     // Open transparent links by connection handle.

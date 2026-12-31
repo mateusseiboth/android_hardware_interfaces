@@ -33,6 +33,7 @@ cc_library_static {
         "ScoAltSetting.cpp",
         "ScoLinkEvent.cpp",
         "ScoPacketizer.cpp",
+        "ScoVoiceSetting.cpp",
         "net_bluetooth_mgmt.cpp",
     ],
 }

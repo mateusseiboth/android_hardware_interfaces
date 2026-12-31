@@ -18,6 +18,8 @@
 
 #include "ScoPacketizer.h"
 
+#include <algorithm>
+#include <iterator>
 #include <optional>
 
 #include "ScoLinkEvent.h"
@@ -38,6 +40,12 @@ constexpr uint16_t kStatusMask = 0x3;
 // One mSBC or LC3-SWB frame with its H2 header and padding byte: the only size btm_sco_hci.cc takes on Android
 // (BTM_MSBC_PKT_LEN, BTM_LC3_PKT_LEN).
 constexpr size_t kStackPacketSize = 60;
+
+// The start of an mSBC frame (HFP 1.9, 5.7.4 and Appendix A): the H2 header, 0x01 and 0x08 with a 2-bit sequence
+// number repeated in the high nibble, then the SBC sync word 0xad.
+constexpr uint8_t kH2Header0 = 0x01;
+constexpr uint8_t kH2Header1[] = {0x08, 0x38, 0xc8, 0xf8};
+constexpr uint8_t kMsbcSyncWord = 0xad;
 
 bool isScoPacket(const std::vector<uint8_t>& packet) {
     return packet.size() >= kHeaderSize && packet.size() == kHeaderSize + packet[kLengthOffset];
@@ -61,6 +69,19 @@ void dropFront(std::vector<uint8_t>& data, size_t size) {
 
 }  // namespace
 
+void ScoPacketizer::countFrameStarts(Link& link, const uint8_t* data, size_t size) {
+    for (size_t i = 0; i < size; i++) {
+        link.rxLastBytes = ((link.rxLastBytes << 8) | data[i]) & 0xffffff;
+        const uint8_t first = static_cast<uint8_t>(link.rxLastBytes >> 16);
+        const uint8_t second = static_cast<uint8_t>(link.rxLastBytes >> 8);
+        const uint8_t third = static_cast<uint8_t>(link.rxLastBytes);
+        const bool isH2Header1 =
+                std::find(std::begin(kH2Header1), std::end(kH2Header1), second) != std::end(kH2Header1);
+        link.rxFrameStarts += first == kH2Header0 && isH2Header1 && third == kMsbcSyncWord;
+    }
+    link.rxBytes += size;
+}
+
 void ScoPacketizer::reset() {
     std::lock_guard<std::mutex> guard(mLock);
     mLinks.clear();
@@ -73,7 +94,13 @@ void ScoPacketizer::onEvent(const std::vector<uint8_t>& event) {
     }
     std::lock_guard<std::mutex> guard(mLock);
     // A handle can come back for a new link: start it empty, or forget it for a coded (CVSD) one.
-    mLinks.erase(link->handle);
+    const auto closed = mLinks.find(link->handle);
+    if (closed != mLinks.end()) {
+        ALOGI("SCO: link 0x%03x closed, the controller sent %zu bytes with %zu mSBC frame starts (%zu if clean)",
+              link->handle, closed->second.rxBytes, closed->second.rxFrameStarts,
+              closed->second.rxBytes / kStackPacketSize);
+        mLinks.erase(closed);
+    }
     if (link->isUp && link->airMode == kAirModeTransparent) {
         mLinks.emplace(link->handle, Link{});
     }
@@ -102,6 +129,7 @@ ScoPacketizer::Packets ScoPacketizer::fromController(const std::vector<uint8_t>&
 
     // A packet for the stack is marked bad when any data in it came marked bad (the stack then conceals the frame).
     uint8_t packetStatus = link.rxStatus != 0 ? link.rxStatus : status;
+    countFrameStarts(link, packet.data() + kHeaderSize, size);
     link.rx.insert(link.rx.end(), packet.begin() + kHeaderSize, packet.end());
     Packets packets;
     while (link.rx.size() >= kStackPacketSize) {

@@ -28,6 +28,9 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include <optional>
+
+#include "ScoVoiceSetting.h"
 #include "log/log.h"
 
 namespace {
@@ -284,6 +287,11 @@ void BluetoothHci::clientDied() {
 }
 
 void BluetoothHci::sendHciCommand(const std::vector<uint8_t>& packet) {
+    // Transparent SCO links get the voice setting Linux sends (#663, ScoVoiceSetting.h).
+    const std::optional<std::vector<uint8_t>> command = withTransparentVoiceSetting(packet);
+    if (command) {
+        return send(PacketType::COMMAND, *command);
+    }
     return send(PacketType::COMMAND, packet);
 }
 
