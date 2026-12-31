@@ -31,6 +31,8 @@ cc_library_static {
     srcs: [
         "BluetoothHci.cpp",
         "ScoAltSetting.cpp",
+        "ScoLinkEvent.cpp",
+        "ScoPacketizer.cpp",
         "net_bluetooth_mgmt.cpp",
     ],
 }

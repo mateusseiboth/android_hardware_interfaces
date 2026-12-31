@@ -20,23 +20,14 @@
 
 #include <algorithm>
 #include <iterator>
+#include <optional>
 
+#include "ScoLinkEvent.h"
 #include "log/log.h"
 
 namespace aidl::android::hardware::bluetooth::impl {
 
 namespace {
-
-// HCI events (Bluetooth Core, Vol 4, Part E, 7.7). Offsets count the event code and the length byte.
-constexpr uint8_t kDisconnectionComplete = 0x05;
-constexpr size_t kDisconnectionCompleteSize = 6;
-constexpr uint8_t kSyncConnectionComplete = 0x2c;
-constexpr size_t kSyncConnectionCompleteSize = 19;
-constexpr size_t kStatusOffset = 2;
-constexpr size_t kHandleOffset = 3;
-constexpr size_t kAirModeOffset = 18;
-constexpr uint16_t kHandleMask = 0x0fff;
-constexpr uint8_t kAirModeTransparent = 0x03;
 
 // HCI driver packets (Linux include/net/bluetooth/hci_drv.h, drivers/bluetooth/btusb.c): opcode and length, little
 // endian. btusb's commands are in the driver specific group (OGF 0x01): opcode (0x01 << 10) | OCF.
@@ -78,23 +69,14 @@ void ScoAltSetting::start() {
 }
 
 void ScoAltSetting::onEvent(const std::vector<uint8_t>& event) {
-    if (event.empty()) {
+    const std::optional<ScoLinkEvent> link = parseScoLinkEvent(event);
+    if (!link) {
         return;
     }
-    const uint8_t code = event[0];
-    if (code != kSyncConnectionComplete && code != kDisconnectionComplete) {
-        return;
-    }
-    const size_t minSize =
-            code == kSyncConnectionComplete ? kSyncConnectionCompleteSize : kDisconnectionCompleteSize;
-    if (event.size() < minSize || event[kStatusOffset] != 0) {
-        return;
-    }
-    const uint16_t handle = readLe16(event, kHandleOffset) & kHandleMask;
     std::lock_guard<std::mutex> guard(mLock);
-    if (code == kSyncConnectionComplete) {
-        mLinks[handle] = event[kAirModeOffset];
-    } else if (mLinks.erase(handle) == 0) {
+    if (link->isUp) {
+        mLinks[link->handle] = link->airMode;
+    } else if (mLinks.erase(link->handle) == 0) {
         // An ACL or LE link went down, not a SCO one.
         return;
     }

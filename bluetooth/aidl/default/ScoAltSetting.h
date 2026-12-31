@@ -35,6 +35,9 @@ namespace aidl::android::hardware::bluetooth::impl {
 // events and picks the setting btusb would (btusb_work): CVSD with 16-bit samples, as the stack sets up, 2, 4 or 5
 // for one, two or three links; transparent (mSBC, LC3-SWB) 6 when the interface has it, else 1; 0 with no link.
 // On a kernel or driver without the commands the packets are refused or answered "unknown command": nothing changes.
+// Setting 1 carries 24 bytes of data per HCI packet, not the 60 the stack takes: ScoPacketizer regroups them. Each
+// switch to 0 logs "urb ... submission failed (90)" in the kernel once, harmless: btusb_switch_alt_setting submits a
+// receive URB on setting 0, whose endpoint has no packet size (btusb_work does not for 0, the driver command does).
 class ScoAltSetting {
   public:
     // Sends one HCI driver packet (without the packet type byte).

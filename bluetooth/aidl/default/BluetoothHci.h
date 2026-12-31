@@ -22,6 +22,7 @@
 #include <string>
 
 #include "ScoAltSetting.h"
+#include "ScoPacketizer.h"
 #include "async_fd_watcher.h"
 #include "h4_protocol.h"
 #include "net_bluetooth_mgmt.h"
@@ -68,6 +69,10 @@ class BluetoothHci : public hal::IBluetoothHci {
 
     // The USB SCO alternate setting, only on a user channel (management_ set): a serial port takes no driver packets.
     std::unique_ptr<ScoAltSetting> mScoAltSetting;
+
+    // SCO packets of mSBC and LC3-SWB links in the 60-byte size the stack takes and the size the controller sends
+    // (ScoPacketizer.h). Any transport: a controller sending 60 bytes passes through unchanged.
+    ScoPacketizer mScoPacketizer;
 
     // Send a reset command and discard all packets until a reset is received.
     void reset();

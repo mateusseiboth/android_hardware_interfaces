@@ -198,14 +198,20 @@ void BluetoothHci::initialize(const std::shared_ptr<hal::IBluetoothHciCallbacks>
         reset();
     }
 
+    mScoPacketizer.reset();
     mH4 = std::make_shared<H4Protocol>(
             mFd,
             [](const std::vector<uint8_t>& /* raw_command */) {
                 LOG_ALWAYS_FATAL("Unexpected command!");
             },
             [this](const std::vector<uint8_t>& raw_acl) { mCb->aclDataReceived(raw_acl); },
-            [this](const std::vector<uint8_t>& raw_sco) { mCb->scoDataReceived(raw_sco); },
+            [this](const std::vector<uint8_t>& raw_sco) {
+                for (const auto& packet : mScoPacketizer.fromController(raw_sco)) {
+                    mCb->scoDataReceived(packet);
+                }
+            },
             [this](const std::vector<uint8_t>& raw_event) {
+                mScoPacketizer.onEvent(raw_event);
                 if (mScoAltSetting) {
                     mScoAltSetting->onEvent(raw_event);
                 }
@@ -286,7 +292,9 @@ void BluetoothHci::sendAclData(const std::vector<uint8_t>& packet) {
 }
 
 void BluetoothHci::sendScoData(const std::vector<uint8_t>& packet) {
-    return send(PacketType::SCO_DATA, packet);
+    for (const auto& controllerPacket : mScoPacketizer.toController(packet)) {
+        send(PacketType::SCO_DATA, controllerPacket);
+    }
 }
 
 void BluetoothHci::sendIsoData(const std::vector<uint8_t>& packet) {
