@@ -65,6 +65,10 @@ class ScoPacketizer {
         // frame start that spans two packets.
         size_t rxBytes{0};
         size_t rxFrameStarts{0};
+        // And how many of the controller's packets came marked bad (the packet status flag, Bluetooth Core, Vol 4,
+        // Part E, 5.4.3): the stack conceals every frame with data from one, so clean frames can still be silence.
+        size_t rxPackets{0};
+        size_t rxBadPackets{0};
         uint32_t rxLastBytes{0};
     };
 

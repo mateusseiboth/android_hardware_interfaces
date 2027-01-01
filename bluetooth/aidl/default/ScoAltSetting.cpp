@@ -44,6 +44,23 @@ constexpr size_t kReplyDataOffset = 7;
 constexpr uint8_t kCvsdAltSettings[] = {2, 4, 5};
 constexpr uint8_t kTransparentAltSetting = 6;
 constexpr uint8_t kTransparentFallbackAltSetting = 1;
+// btusb_work, BTUSB_USE_ALT3_FOR_WBS (Realtek): setting 3 for transparent links when the controller's SCO packets take
+// at least 72 bytes, three USB packets of 25 bytes less the 3-byte header.
+constexpr uint8_t kRealtekTransparentAltSetting = 3;
+constexpr size_t kRealtekTransparentMinScoMtu = 72;
+// Realtek's company identifier (Bluetooth Assigned Numbers): the manufacturer of every radio btusb flags BTUSB_REALTEK.
+constexpr uint16_t kManufacturerRealtek = 0x005d;
+
+// Command Complete (Bluetooth Core, Vol 4, Part E, 7.7.14): event code, length, number of commands, opcode, status,
+// then the return parameters. Read Local Version Information returns the manufacturer after the HCI version and
+// revision and the LMP version (7.4.1); Read Buffer Size the SCO packet length after the ACL one (7.4.5).
+constexpr uint8_t kEvHciCommandComplete = 0x0e;
+constexpr size_t kCompleteOpcodeOffset = 3;
+constexpr size_t kCompleteStatusOffset = 5;
+constexpr uint16_t kOpReadLocalVersion = 0x1001;
+constexpr size_t kManufacturerOffset = 10;
+constexpr uint16_t kOpReadBufferSize = 0x1005;
+constexpr size_t kScoMtuOffset = 8;
 
 uint16_t readLe16(const std::vector<uint8_t>& data, size_t offset) {
     return static_cast<uint16_t>(data[offset] | (data[offset + 1] << 8));
@@ -69,11 +86,12 @@ void ScoAltSetting::start() {
 }
 
 void ScoAltSetting::onEvent(const std::vector<uint8_t>& event) {
+    std::lock_guard<std::mutex> guard(mLock);
+    readControllerLocked(event);
     const std::optional<ScoLinkEvent> link = parseScoLinkEvent(event);
     if (!link) {
         return;
     }
-    std::lock_guard<std::mutex> guard(mLock);
     if (link->isUp) {
         mLinks[link->handle] = link->airMode;
     } else if (mLinks.erase(link->handle) == 0) {
@@ -110,6 +128,32 @@ void ScoAltSetting::onDriverPacket(const std::vector<uint8_t>& packet) {
     applyLocked();
 }
 
+void ScoAltSetting::readControllerLocked(const std::vector<uint8_t>& event) {
+    if (event.size() <= kCompleteStatusOffset || event[0] != kEvHciCommandComplete ||
+        event[kCompleteStatusOffset] != 0) {
+        return;
+    }
+    const uint16_t opcode = readLe16(event, kCompleteOpcodeOffset);
+    if (opcode == kOpReadLocalVersion && event.size() >= kManufacturerOffset + 2) {
+        mIsRealtek = readLe16(event, kManufacturerOffset) == kManufacturerRealtek;
+        return;
+    }
+    if (opcode == kOpReadBufferSize && event.size() > kScoMtuOffset) {
+        mScoMtu = event[kScoMtuOffset];
+        ALOGI("SCO: the controller takes SCO packets of up to %zu bytes%s", mScoMtu,
+              mIsRealtek ? ", a Realtek radio" : "");
+    }
+}
+
+uint8_t ScoAltSetting::pickTransparentLocked() const {
+    if (mAltSettings.count(kTransparentAltSetting)) {
+        return kTransparentAltSetting;
+    }
+    const bool isRealtekAlt3 = mIsRealtek && mScoMtu >= kRealtekTransparentMinScoMtu &&
+                               mAltSettings.count(kRealtekTransparentAltSetting);
+    return isRealtekAlt3 ? kRealtekTransparentAltSetting : kTransparentFallbackAltSetting;
+}
+
 uint8_t ScoAltSetting::pickLocked() const {
     if (mLinks.empty()) {
         return 0;
@@ -121,8 +165,7 @@ uint8_t ScoAltSetting::pickLocked() const {
         const size_t index = std::min(mLinks.size(), std::size(kCvsdAltSettings)) - 1;
         return kCvsdAltSettings[index];
     }
-    return mAltSettings.count(kTransparentAltSetting) ? kTransparentAltSetting
-                                                      : kTransparentFallbackAltSetting;
+    return pickTransparentLocked();
 }
 
 void ScoAltSetting::applyLocked() {

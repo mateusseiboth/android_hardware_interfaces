@@ -96,9 +96,10 @@ void ScoPacketizer::onEvent(const std::vector<uint8_t>& event) {
     // A handle can come back for a new link: start it empty, or forget it for a coded (CVSD) one.
     const auto closed = mLinks.find(link->handle);
     if (closed != mLinks.end()) {
-        ALOGI("SCO: link 0x%03x closed, the controller sent %zu bytes with %zu mSBC frame starts (%zu if clean)",
+        ALOGI("SCO: link 0x%03x closed, the controller sent %zu bytes with %zu mSBC frame starts (%zu if clean), "
+              "%zu of %zu packets marked bad",
               link->handle, closed->second.rxBytes, closed->second.rxFrameStarts,
-              closed->second.rxBytes / kStackPacketSize);
+              closed->second.rxBytes / kStackPacketSize, closed->second.rxBadPackets, closed->second.rxPackets);
         mLinks.erase(closed);
     }
     if (link->isUp && link->airMode == kAirModeTransparent) {
@@ -130,6 +131,8 @@ ScoPacketizer::Packets ScoPacketizer::fromController(const std::vector<uint8_t>&
     // A packet for the stack is marked bad when any data in it came marked bad (the stack then conceals the frame).
     uint8_t packetStatus = link.rxStatus != 0 ? link.rxStatus : status;
     countFrameStarts(link, packet.data() + kHeaderSize, size);
+    link.rxPackets++;
+    link.rxBadPackets += status != 0;
     link.rx.insert(link.rx.end(), packet.begin() + kHeaderSize, packet.end());
     Packets packets;
     while (link.rx.size() >= kStackPacketSize) {
