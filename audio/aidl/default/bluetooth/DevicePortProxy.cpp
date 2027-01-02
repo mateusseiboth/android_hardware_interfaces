@@ -16,6 +16,10 @@
 
 #define LOG_TAG "AHAL_BluetoothAudioPort"
 
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+
 #include <Log.h>
 #include <android-base/stringprintf.h>
 #include <audio_utils/primitives.h>
@@ -754,7 +758,9 @@ size_t BluetoothAudioPortAidlIn::readData(void* buffer, size_t bytes) const {
     }
 
     if (!mResampler) {
-        return getSession()->inReadPcmData(buffer, bytes);
+        const size_t bytesRead = getSession()->inReadPcmData(buffer, bytes);
+        addCaptureLevels(buffer, bytesRead);
+        return bytesRead;
     } else {
         std::vector<int16_t> input(bytes / mResampleRatio / 2);
         auto totalRead = getSession()->inReadPcmData(input.data(), input.size() * 2);
@@ -769,8 +775,60 @@ size_t BluetoothAudioPortAidlIn::readData(void* buffer, size_t bytes) const {
         if (rc) {
             LOG(ERROR) << __func__ << ": failed to resample, rc=" << rc;
         }
+        addCaptureLevels(buffer, out_frames * 2);
         return out_frames * 2;
     }
+}
+
+namespace {
+
+std::string toDbfs(double amplitude) {
+    if (amplitude <= 0.0) return "silent";
+    return std::to_string(std::lround(20.0 * std::log10(amplitude / 32768.0))) + " dBFS";
+}
+
+}  // namespace
+
+bool BluetoothAudioPortAidlIn::loadAudioConfig(PcmConfiguration& audio_cfg) {
+    if (!BluetoothAudioPortAidl::loadAudioConfig(audio_cfg)) return false;
+    mCaptureChannels = audio_cfg.channelMode == ChannelMode::STEREO ? 2 : 1;
+    mIsCapture16Bit = audio_cfg.bitsPerSample == 16;
+    return true;
+}
+
+bool BluetoothAudioPortAidlIn::suspend() {
+    logCaptureLevels();
+    return BluetoothAudioPortAidl::suspend();
+}
+
+void BluetoothAudioPortAidlIn::stop() {
+    logCaptureLevels();
+    BluetoothAudioPortAidl::stop();
+}
+
+void BluetoothAudioPortAidlIn::addCaptureLevels(const void* buffer, size_t bytes) const {
+    if (!mIsCapture16Bit) return;
+    const auto* samples = static_cast<const int16_t*>(buffer);
+    const size_t count = bytes / sizeof(int16_t);
+    for (size_t i = 0; i < count; ++i) {
+        const int32_t sample = samples[i];
+        mCapturePeak = std::max(mCapturePeak, std::abs(sample));
+        mCaptureSquares += static_cast<double>(sample) * sample;
+    }
+    mCaptureSamples += count;
+}
+
+// What a recording read from the Bluetooth stack, logged once when it stops: a headset
+// microphone that records silence (#796, mSBC on a Realtek USB radio) can then be told apart
+// from audio that never reached the HAL (no line), digital silence or a level too low.
+void BluetoothAudioPortAidlIn::logCaptureLevels() const {
+    if (mCaptureSamples == 0) return;
+    LOG(INFO) << "capture" << debugMessage() << ": " << mCaptureSamples / mCaptureChannels
+              << " frames read, peak " << toDbfs(mCapturePeak) << ", RMS "
+              << toDbfs(std::sqrt(mCaptureSquares / mCaptureSamples));
+    mCaptureSamples = 0;
+    mCapturePeak = 0;
+    mCaptureSquares = 0.0;
 }
 
 bool BluetoothAudioPortAidl::getPresentationPosition(

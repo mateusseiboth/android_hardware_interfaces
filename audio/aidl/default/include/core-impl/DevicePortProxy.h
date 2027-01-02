@@ -143,8 +143,24 @@ class BluetoothAudioPortAidlOut : public BluetoothAudioPortAidl {
 class BluetoothAudioPortAidlIn : public BluetoothAudioPortAidl {
   public:
     BluetoothAudioPortAidlIn() : BluetoothAudioPortAidl(false /*supportsLowLatency*/) {}
+    bool loadAudioConfig(
+            ::aidl::android::hardware::bluetooth::audio::PcmConfiguration& audio_cfg) override;
+    bool suspend() override;
+    void stop() override;
     // The audio data path from the Bluetooth stack (Software decoded)
     size_t readData(void* buffer, size_t bytes) const override;
+
+  private:
+    void addCaptureLevels(const void* buffer, size_t bytes) const;
+    void logCaptureLevels() const;
+
+    // The 16-bit PCM read since the last suspend() or stop(). The stream calls readData(),
+    // suspend() and stop() under its own lock.
+    mutable uint64_t mCaptureSamples = 0;
+    mutable int32_t mCapturePeak = 0;
+    mutable double mCaptureSquares = 0.0;
+    unsigned int mCaptureChannels = 1;
+    bool mIsCapture16Bit = true;
 };
 
 }  // namespace android::bluetooth::audio::aidl
